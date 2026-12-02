@@ -1,0 +1,921 @@
+// 산림 도면 앱: 화면·도구·저장
+import { MapView, BASEMAPS } from './map.js';
+import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM } from './geo.js';
+import { writeShapefile, readShapefile } from './shp.js';
+import { makeZip, readZip } from './zip.js';
+import { tilesForBoxes, estimateMB, downloadTiles, savedCount, usageMB, clearTiles, askPersist } from './offline.js';
+
+const $ = s => document.querySelector(s);
+const PALETTE = ['#4caf50', '#ffb300', '#29b6f6', '#ef5350', '#ab47bc', '#ff7043', '#26a69a', '#d4e157'];
+const REF_COLORS = ['#ffeb3b', '#00e5ff', '#ff4081', '#ffffff'];
+const KEY = 'forestmap.v1', REF_KEY = 'forestmap.refs.v1';
+
+const S = {
+  name: '새 도면', features: [], refs: [], nextId: 1,
+  settings: { penOnly: false, showArea: true, basemap: 'sat', autoSave: true, baseVis: {} },
+  base: [], // 경영계획구 경계 (휴대폰에서 불러온 경영계획구경계.json)
+  tool: 'select', style: 'free', sel: null, editing: false, vsel: null,
+  stroke: null, pts: [], measure: [], hover: null, drag: null,
+  undo: [], redo: [], gps: null, gpsWatch: null, follow: false,
+};
+
+// ---------- 저장 ----------
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      const [lon, lat] = map.getCenter();
+      localStorage.setItem(KEY, JSON.stringify({ name: S.name, features: S.features, nextId: S.nextId, settings: S.settings, view: { lon, lat, zoom: map.zoom } }));
+    } catch { /* 저장소를 쓸 수 없어도 계속 동작 */ }
+  }, 300);
+}
+let refWarned = false;
+function saveRefs() {
+  try { localStorage.setItem(REF_KEY, JSON.stringify(S.refs)); }
+  catch {
+    if (!refWarned) { toast('불러온 참고 레이어가 커서 휴대폰에 저장하지 못했습니다. 앱을 다시 열면 다시 불러와 주세요.'); refWarned = true; }
+  }
+}
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (d) {
+      S.name = d.name || S.name; S.features = d.features || []; S.nextId = d.nextId || S.features.length + 1;
+      Object.assign(S.settings, d.settings || {});
+      if (d.view) return d.view;
+    }
+  } catch { /* 무시 */ }
+  return null;
+}
+function loadRefs() { try { S.refs = JSON.parse(localStorage.getItem(REF_KEY) || '[]'); } catch { S.refs = []; } }
+
+// ---------- 이력 ----------
+function pushHist() {
+  S.undo.push(JSON.stringify(S.features));
+  if (S.undo.length > 60) S.undo.shift();
+  S.redo = [];
+  updTools();
+}
+function undo() {
+  if (!S.undo.length) return;
+  S.redo.push(JSON.stringify(S.features));
+  S.features = JSON.parse(S.undo.pop());
+  afterHist();
+}
+function redo() {
+  if (!S.redo.length) return;
+  S.undo.push(JSON.stringify(S.features));
+  S.features = JSON.parse(S.redo.pop());
+  afterHist();
+}
+function afterHist() {
+  if (S.sel && !feat(S.sel)) { S.sel = null; S.editing = false; }
+  S.vsel = null; changed(); renderCtx();
+}
+function changed() { save(); map.redraw(); updTools(); updTitle(); }
+
+const feat = id => S.features.find(f => f.id === id);
+const areaOf = f => polyAreaHa(f.rings);
+const fmtHa = ha => ha.toFixed(4) + 'ha';
+const labelOf = f => `${f.props.IMBAN || '?'}임반 ${f.props.SOBAN || '?'}소반`;
+
+// ---------- 지도 ----------
+const map = new MapView($('#map'), {
+  onDraw: draw, onTap: tap, onPointer: pointer,
+  onViewChange: () => { updScale(); save(); },
+});
+
+function draw(ctx, m) {
+  const P = ([lon, lat]) => m.project(lon, lat);
+  const path = rings => {
+    ctx.beginPath();
+    for (const r of rings) { r.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); }
+  };
+  // 내장 경영계획구 경계
+  drawBase(ctx, m, path);
+  // 참고 레이어
+  for (const L of S.refs) {
+    if (!L.visible) continue;
+    ctx.strokeStyle = L.color; ctx.fillStyle = L.color; ctx.lineWidth = 1.6;
+    for (const f of L.features) {
+      if (f.type === 'polygon') { path(f.rings); ctx.stroke(); }
+      else if (f.type === 'line') {
+        for (const part of f.parts) { ctx.beginPath(); part.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); }
+      } else { const [x, y] = P(f.point); ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill(); }
+    }
+  }
+  // 소반
+  for (const f of S.features) {
+    path(f.rings);
+    ctx.fillStyle = hexA(f.props.COLOR, 0.38); ctx.fill('evenodd');
+    ctx.strokeStyle = f.props.COLOR; ctx.lineWidth = 2; ctx.stroke();
+  }
+  const sf = S.sel && feat(S.sel);
+  if (sf) {
+    path(sf.rings);
+    ctx.setLineDash([8, 5]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
+  }
+  // 라벨
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const f of S.features) {
+    const sr = f.rings[0].map(P), xs = sr.map(p => p[0]), ys = sr.map(p => p[1]);
+    if (Math.max(...xs) - Math.min(...xs) < 34) continue;
+    const srs = f.rings.map(r => r.map(P));
+    let [cx, cy] = centroid(sr);
+    if (!pointInPoly([cx, cy], srs)) [cx, cy] = interiorPoint(srs, cy);
+    const t1 = `${f.props.IMBAN || '?'}-${f.props.SOBAN || '?'}`;
+    halo(ctx, t1, cx, cy - (S.settings.showArea ? 8 : 0), '700 15px sans-serif');
+    if (S.settings.showArea) halo(ctx, fmtHa(areaOf(f)), cx, cy + 10, '500 12px sans-serif');
+  }
+  // 그리는 중
+  if (S.stroke && S.stroke.length > 1) {
+    ctx.beginPath(); S.stroke.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.strokeStyle = S.tool === 'hole' ? '#ff5252' : '#d7f25c'; ctx.lineWidth = 3; ctx.stroke();
+  }
+  const ptsLine = (pts, color, closeHint) => {
+    if (!pts.length) return;
+    const sp = pts.map(P);
+    ctx.beginPath(); sp.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    if (S.hover) ctx.lineTo(...S.hover);
+    ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.stroke();
+    if (closeHint && sp.length >= 3) { ctx.setLineDash([6, 6]); ctx.beginPath(); ctx.moveTo(...sp.at(-1)); ctx.lineTo(...sp[0]); ctx.stroke(); ctx.setLineDash([]); }
+    sp.forEach(([x, y], i) => { ctx.beginPath(); ctx.arc(x, y, i ? 5 : 8, 0, 7); ctx.fillStyle = i ? '#fff' : color; ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.stroke(); });
+  };
+  if (S.tool === 'draw' || S.tool === 'hole') ptsLine(S.pts, S.tool === 'hole' ? '#ff5252' : '#d7f25c', true);
+  if (S.tool === 'measure') ptsLine(S.measure, '#00e5ff', S.measure.length >= 3);
+  // 꼭짓점 편집 손잡이
+  if (sf && S.editing) {
+    sf.rings.forEach((r, ri) => r.forEach((p, i) => {
+      const [x, y] = P(p), [x2, y2] = P(r[(i + 1) % r.length]);
+      ctx.beginPath(); ctx.arc((x + x2) / 2, (y + y2) / 2, 5, 0, 7); ctx.fillStyle = 'rgba(255,255,255,.65)'; ctx.fill();
+      const on = S.vsel && S.vsel.r === ri && S.vsel.i === i;
+      ctx.beginPath(); ctx.arc(x, y, on ? 11 : 8, 0, 7);
+      ctx.fillStyle = on ? '#ff5252' : (ri ? '#ffcdd2' : '#d7f25c'); ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.stroke();
+    }));
+  }
+  // GPS
+  if (S.gps) {
+    const [x, y] = P([S.gps.lon, S.gps.lat]);
+    const rpx = S.gps.acc / metersPerPx();
+    ctx.beginPath(); ctx.arc(x, y, Math.max(rpx, 8), 0, 7); ctx.fillStyle = 'rgba(41,121,255,.18)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fillStyle = '#2979ff'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+  }
+}
+
+// 가로선 위에서 가장 넓은 내부 구간의 가운데 (구멍·오목한 모양 대비)
+function interiorPoint(rings, y) {
+  const xs = [];
+  for (const r of rings) for (let i = 0; i < r.length; i++) {
+    const [x1, y1] = r[i], [x2, y2] = r[(i + 1) % r.length];
+    if ((y1 > y) !== (y2 > y)) xs.push(x1 + (y - y1) * (x2 - x1) / (y2 - y1));
+  }
+  xs.sort((a, b) => a - b);
+  let best = [rings[0][0][0], y], w = -1;
+  for (let i = 0; i + 1 < xs.length; i += 2) if (xs[i + 1] - xs[i] > w) { w = xs[i + 1] - xs[i]; best = [(xs[i] + xs[i + 1]) / 2, y]; }
+  return best;
+}
+function halo(ctx, t, x, y, font) {
+  ctx.font = font; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,.8)'; ctx.strokeText(t, x, y);
+  ctx.fillStyle = '#fff'; ctx.fillText(t, x, y);
+}
+function hexA(hex, a) {
+  const h = /^#([0-9a-f]{6})$/i.test(hex || '') ? hex.slice(1) : '4caf50';
+  return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${a})`;
+}
+function metersPerPx() {
+  const [, lat] = map.getCenter();
+  return 40075016.686 * Math.cos(lat * Math.PI / 180) / (256 * map.scale);
+}
+function updScale() {
+  const m = metersPerPx() * 80;
+  const nice = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000].find(v => v >= m) || m;
+  $('#scale').textContent = `— ${nice >= 1000 ? nice / 1000 + 'km' : nice + 'm'} —  (확대 ${map.zoom.toFixed(1)})`;
+}
+
+// ---------- 입력 ----------
+const isDrawTool = () => S.tool === 'draw' || S.tool === 'hole';
+
+function pointer(phase, p, e) {
+  if (phase === 'hover') {
+    if ((isDrawTool() && S.style === 'point' && S.pts.length) || (S.tool === 'measure' && S.measure.length)) { S.hover = p; map.redraw(); }
+    return false;
+  }
+  // 꼭짓점 끌기
+  if (S.tool === 'select' && S.editing) {
+    if (phase === 'down') {
+      const h = hitHandle(p);
+      if (!h) return false;
+      pushHist(); S.drag = h; S.drag.moved = false;
+      if (h.mid) { const f = feat(S.sel); f.rings[h.r].splice(h.i + 1, 0, map.unproject(...p)); S.drag = { r: h.r, i: h.i + 1, moved: true }; }
+      return true;
+    }
+    if (!S.drag) return false;
+    const f = feat(S.sel);
+    if (phase === 'move') { f.rings[S.drag.r][S.drag.i] = map.unproject(...p); S.drag.moved = true; map.redraw(); }
+    if (phase === 'up' || phase === 'cancel') {
+      if (!S.drag.moved) { S.undo.pop(); S.vsel = { r: S.drag.r, i: S.drag.i }; }
+      else S.vsel = null;
+      S.drag = null; changed(); renderCtx();
+    }
+    return true;
+  }
+  // 자유곡선 그리기
+  if (isDrawTool() && S.style === 'free') {
+    if (phase === 'down') {
+      if (S.settings.penOnly && e.pointerType === 'touch') return false;
+      S.stroke = [p]; map.redraw(); return true;
+    }
+    if (!S.stroke) return false;
+    if (phase === 'move') {
+      const l = S.stroke.at(-1);
+      if (Math.hypot(p[0] - l[0], p[1] - l[1]) >= 1.5) { S.stroke.push(p); map.redraw(); }
+    } else if (phase === 'up') {
+      const pts = S.stroke; S.stroke = null;
+      finishRing(simplify(pts, e.pointerType === 'pen' ? 1.2 : 2.5));
+    } else { S.stroke = null; map.redraw(); }
+    return true;
+  }
+  return false;
+}
+
+function hitHandle(p) {
+  const f = feat(S.sel); if (!f) return null;
+  let best = null, bd = 24 * 24;
+  f.rings.forEach((r, ri) => r.forEach((q, i) => {
+    const a = map.project(...q), b = map.project(...r[(i + 1) % r.length]);
+    const d = (a[0] - p[0]) ** 2 + (a[1] - p[1]) ** 2;
+    if (d < bd) { bd = d; best = { r: ri, i }; }
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, dm = (mx - p[0]) ** 2 + (my - p[1]) ** 2;
+    if (dm < bd * 0.6 && dm < 16 * 16) { bd = dm; best = { r: ri, i, mid: true }; }
+  }));
+  return best;
+}
+
+function snap(p) {
+  let best = null, bd = 16 * 16;
+  const test = q => { const s = map.project(...q), d = (s[0] - p[0]) ** 2 + (s[1] - p[1]) ** 2; if (d < bd) { bd = d; best = q; } };
+  for (const f of S.features) for (const r of f.rings) r.forEach(test);
+  for (const L of S.refs) if (L.visible) for (const f of L.features) if (f.type === 'polygon' && f.rings[0].length < 3000) for (const r of f.rings) r.forEach(test);
+  const [a, b] = [map.unproject(p[0] - 16, p[1] + 16), map.unproject(p[0] + 16, p[1] - 16)];
+  for (const L of S.base) if (L.visible) for (const f of L.features) if (f.bb[0] <= b[0] && f.bb[2] >= a[0] && f.bb[1] <= b[1] && f.bb[3] >= a[1]) for (const r of f.rings) r.forEach(test);
+  return best ? best.slice() : map.unproject(...p);
+}
+
+function tap(p) {
+  if (isDrawTool() && S.style === 'point') {
+    if (S.pts.length >= 3) {
+      const f0 = map.project(...S.pts[0]);
+      if (Math.hypot(f0[0] - p[0], f0[1] - p[1]) < 18) { completePoints(); return; }
+    }
+    S.pts.push(snap(p)); S.hover = null; map.redraw(); renderCtx(); return;
+  }
+  if (S.tool === 'measure') { S.measure.push(snap(p)); S.hover = null; map.redraw(); renderCtx(); return; }
+  if (S.tool === 'select') {
+    const ll = map.unproject(...p);
+    let hit = null;
+    for (let i = S.features.length - 1; i >= 0; i--) if (pointInPoly(ll, S.features[i].rings)) { hit = S.features[i]; break; }
+    if (S.editing && hit && hit.id === S.sel) { S.vsel = null; map.redraw(); renderCtx(); return; }
+    S.sel = hit ? hit.id : null; S.editing = false; S.vsel = null;
+    if (!hit) { const bf = baseAt(ll); if (bf) toast(baseInfo(bf)); }
+    map.redraw(); renderCtx();
+  }
+}
+
+// 자유곡선 끝부분이 시작점을 넘어가 꼬인 경우 고리만 남김
+function trimLoop(pts) {
+  const n = pts.length;
+  for (let i = 0; i < Math.min(n - 3, 40); i++) {
+    for (let j = n - 2; j > i + 1 && j > n - 42; j--) {
+      const x = segInter(pts[i], pts[i + 1], pts[j], pts[j + 1]);
+      if (x) return [x, ...pts.slice(i + 1, j + 1)];
+    }
+  }
+  return pts;
+}
+function segInter(a, b, c, d) {
+  const r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]], den = r[0] * s[1] - r[1] * s[0];
+  if (!den) return null;
+  const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den, u = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+  return t > 0 && t < 1 && u > 0 && u < 1 ? [a[0] + t * r[0], a[1] + t * r[1]] : null;
+}
+
+function finishRing(screenPts) {
+  let pts = screenPts;
+  if (pts.length >= 3 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) < 12) pts = pts.slice(0, -1);
+  if (pts.length >= 4) pts = trimLoop(pts);
+  map.redraw();
+  if (pts.length < 3) { toast('선이 너무 짧습니다. 경계를 한 바퀴 둘러 그려 주세요.'); return; }
+  if (ringSelfIntersects(pts)) { toast('선이 서로 꼬였습니다. 꼬이지 않게 다시 그려 주세요.'); return; }
+  commitRing(pts.map(q => map.unproject(...q)));
+}
+
+function completePoints() {
+  if (S.pts.length < 3) { toast('점을 3개 이상 찍어 주세요.'); return; }
+  const sp = S.pts.map(q => map.project(...q));
+  if (ringSelfIntersects(sp)) { toast('선이 서로 꼬였습니다. 마지막 점을 취소하고 다시 찍어 주세요.'); return; }
+  const ring = S.pts; S.pts = []; S.hover = null;
+  commitRing(ring);
+}
+
+function commitRing(ring) {
+  if (polyAreaHa([ring]) * 10000 < 1) { toast('면적이 너무 작습니다.'); return; }
+  if (S.tool === 'hole') return addHole(ring);
+  pushHist();
+  const last = S.features.at(-1);
+  // 그린 자리 아래 경영계획구 소반 번호를 자동으로 넣음 (없으면 앞 소반 번호 + 1)
+  const bf = baseUnder(ring);
+  const f = {
+    id: S.nextId++, rings: [ring],
+    props: bf ? { IMBAN: bf.props.i, SOBAN: bf.props.s, BIGO: '', COLOR: PALETTE[S.features.length % PALETTE.length] }
+              : { IMBAN: last ? last.props.IMBAN : '1', SOBAN: last ? incr(last.props.SOBAN) : '1', BIGO: '', COLOR: PALETTE[S.features.length % PALETTE.length] },
+  };
+  S.features.push(f); S.sel = f.id;
+  changed(); renderCtx(); openProps(f, true);
+}
+function incr(v) {
+  const m = String(v || '').match(/^(.*?)(\d+)$/);
+  return m ? m[1] + (+m[2] + 1) : (v || '1');
+}
+
+function addHole(ring) {
+  const inside = f => ring.every(p => pointInRing(p, f.rings[0]));
+  let host = S.sel && feat(S.sel);
+  if (!host || !inside(host)) host = [...S.features].reverse().find(inside);
+  if (!host) { toast('제외지는 소반 경계 안쪽에 그려 주세요.'); map.redraw(); return; }
+  if (host.rings.slice(1).some(h => ring.some(p => pointInRing(p, h)) || h.some(p => pointInRing(p, ring)))) {
+    toast('기존 제외지와 겹칩니다. 겹치지 않게 그려 주세요.'); map.redraw(); return;
+  }
+  pushHist();
+  host.rings.push(ring); S.sel = host.id;
+  changed(); renderCtx();
+  toast(`제외지를 뚫었습니다. ${labelOf(host)} 면적 ${fmtHa(areaOf(host))}`);
+}
+
+// ---------- 하단 상황 막대 ----------
+function setTool(t) {
+  if (t === 'hole' && !S.features.length) { toast('먼저 소반을 그려 주세요.'); return; }
+  S.tool = t; S.pts = []; S.stroke = null; S.hover = null; S.measure = []; S.drag = null;
+  if (t !== 'select') { S.editing = false; S.vsel = null; }
+  if (t === 'hole' && !S.sel && S.features.length === 1) S.sel = S.features[0].id;
+  document.querySelectorAll('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  map.redraw(); renderCtx();
+}
+
+function renderCtx() {
+  const c = $('#ctx'); let h = '';
+  const styleSeg = `<div class="seg"><button data-style="free" class="${S.style === 'free' ? 'on' : ''}">자유곡선</button><button data-style="point" class="${S.style === 'point' ? 'on' : ''}">점 찍기</button></div>`;
+  if (isDrawTool()) {
+    const what = S.tool === 'hole' ? '제외지' : '소반';
+    if (S.style === 'free') {
+      const how = S.settings.penOnly ? '펜으로 그리고, 손가락으로 지도를 움직이세요' : '한 손가락으로 그리고, 두 손가락으로 지도를 움직이세요';
+      h = `${styleSeg}<div class="msg"><b>${what}</b> 경계를 한 번에 둘러 그리세요. ${how}.</div>`;
+    } else {
+      h = `${styleSeg}<div class="msg"><b>${what}</b> 꼭짓점을 차례로 찍으세요 (${S.pts.length}개). 첫 점을 다시 누르면 완성됩니다.</div>
+        <button class="chip" data-a="pop" ${S.pts.length ? '' : 'disabled'}>점 취소</button>
+        <button class="chip" data-a="gpspt">현위치 점</button>
+        <button class="chip pri" data-a="done" ${S.pts.length >= 3 ? '' : 'disabled'}>완성</button>`;
+    }
+  } else if (S.tool === 'measure') {
+    h = `<div class="msg">${measureText()}</div>
+      <button class="chip" data-a="mpop" ${S.measure.length ? '' : 'disabled'}>점 취소</button>
+      <button class="chip" data-a="mclear" ${S.measure.length ? '' : 'disabled'}>지우기</button>`;
+  } else if (S.sel && feat(S.sel)) {
+    const f = feat(S.sel);
+    if (S.editing) {
+      const v = S.vsel;
+      h = `<div class="msg">점을 끌어 옮기세요. 변 가운데 작은 점을 끌면 새 점이 생깁니다.</div>
+        <button class="chip warn" data-a="vdel" ${v ? '' : 'disabled'}>점 삭제</button>
+        ${v && v.r > 0 ? '<button class="chip warn" data-a="hdel">이 제외지 삭제</button>' : ''}
+        <button class="chip pri" data-a="edone">편집 끝</button>`;
+    } else {
+      const holes = f.rings.length - 1;
+      h = `<div class="msg"><b>${esc(labelOf(f))}</b> · ${fmtHa(areaOf(f))}${holes ? ` · 제외지 ${holes}곳` : ''}</div>
+        <button class="chip" data-a="props">속성</button>
+        <button class="chip" data-a="edit">꼭짓점 편집</button>
+        <button class="chip" data-a="hole">제외지 추가</button>
+        <button class="chip warn" data-a="del">삭제</button>`;
+    }
+  }
+  c.innerHTML = h; c.classList.toggle('show', !!h);
+}
+
+function measureText() {
+  const m = S.measure;
+  if (!m.length) return '지도를 눌러 거리를 잴 점을 찍으세요.';
+  let d = 0;
+  for (let i = 1; i < m.length; i++) {
+    const a = toTM(...m[i - 1]), b = toTM(...m[i]); d += Math.hypot(a[0] - b[0], a[1] - b[1]);
+  }
+  const ds = d >= 1000 ? (d / 1000).toFixed(3) + 'km' : d.toFixed(1) + 'm';
+  return `거리 <b>${ds}</b>` + (m.length >= 3 ? ` · 면적 <b>${fmtHa(polyAreaHa([m]))}</b> (${Math.round(polyAreaHa([m]) * 10000).toLocaleString()}㎡)` : '');
+}
+
+$('#ctx').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.style) { S.style = b.dataset.style; S.pts = []; S.hover = null; map.redraw(); renderCtx(); return; }
+  const f = S.sel && feat(S.sel);
+  switch (b.dataset.a) {
+    case 'pop': S.pts.pop(); break;
+    case 'done': completePoints(); break;
+    case 'gpspt':
+      if (!S.gps) { startGps(); toast('위치를 찾는 중입니다. 잠시 후 다시 눌러 주세요.'); return; }
+      S.pts.push([S.gps.lon, S.gps.lat]); toast(`현위치 점 추가 (오차 약 ${Math.round(S.gps.acc)}m)`); break;
+    case 'mpop': S.measure.pop(); break;
+    case 'mclear': S.measure = []; break;
+    case 'props': openProps(f); return;
+    case 'edit': S.editing = true; S.vsel = null; toast('꼭짓점 편집 중입니다.'); break;
+    case 'edone': S.editing = false; S.vsel = null; break;
+    case 'hole': setTool('hole'); return;
+    case 'del':
+      confirmBox(`${labelOf(f)}을(를) 삭제할까요?`, '삭제', () => {
+        pushHist(); S.features = S.features.filter(x => x !== f); S.sel = null; changed(); renderCtx();
+      }); return;
+    case 'vdel': {
+      const r = f.rings[S.vsel.r];
+      if (r.length <= 3) { toast(S.vsel.r ? '점이 3개뿐이라 지울 수 없습니다. 제외지 전체를 삭제하세요.' : '점이 3개뿐이라 더 지울 수 없습니다.'); return; }
+      pushHist(); r.splice(S.vsel.i, 1); S.vsel = null; changed(); break;
+    }
+    case 'hdel': pushHist(); f.rings.splice(S.vsel.r, 1); S.vsel = null; changed(); break;
+  }
+  map.redraw(); renderCtx();
+});
+
+document.querySelectorAll('#tools [data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
+$('#undoBtn').addEventListener('click', undo);
+$('#redoBtn').addEventListener('click', redo);
+function updTools() { $('#undoBtn').disabled = !S.undo.length; $('#redoBtn').disabled = !S.redo.length; }
+
+// ---------- 시트(속성·메뉴·대화상자) ----------
+const back = $('#sheetBack'), sheet = $('#sheet');
+let onClose = null;
+function openSheet(html, close) { sheet.innerHTML = html; back.classList.add('show'); onClose = close || null; }
+function closeSheet() { back.classList.remove('show'); const c = onClose; onClose = null; c && c(); }
+back.addEventListener('click', e => { if (e.target === back) closeSheet(); });
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function openProps(f, isNew) {
+  let color = f.props.COLOR;
+  openSheet(`<h2>${isNew ? '새 소반 속성' : '소반 속성'}</h2>
+    <div class="row"><div><label for="pIm">임반</label><input type="text" id="pIm" inputmode="numeric" value="${esc(f.props.IMBAN)}"></div>
+    <div><label for="pSo">소반</label><input type="text" id="pSo" value="${esc(f.props.SOBAN)}"></div></div>
+    <label for="pBi">비고</label><textarea id="pBi" placeholder="예: 2027년 어린나무가꾸기 대상지">${esc(f.props.BIGO)}</textarea>
+    <label>색상</label><div class="sw" id="pSw">${PALETTE.map(c => `<button style="background:${c}" data-c="${c}" class="${c === color ? 'on' : ''}" aria-label="색상 ${c}"></button>`).join('')}
+    <input type="color" id="pCc" value="${esc(color)}" aria-label="직접 고르기"></div>
+    <div class="area">면적 <b>${fmtHa(areaOf(f))}</b> (${Math.round(areaOf(f) * 10000).toLocaleString()}㎡)${f.rings.length > 1 ? ` · 제외지 ${f.rings.length - 1}곳 제외` : ''}</div>
+    <div class="btns">${isNew ? '<button class="btn del" id="pDel">그린 것 취소</button>' : ''}<button class="btn pri" id="pOk">저장</button></div>`);
+  $('#pSw').addEventListener('click', e => {
+    const b = e.target.closest('button[data-c]'); if (!b) return;
+    color = b.dataset.c; document.querySelectorAll('#pSw button').forEach(x => x.classList.toggle('on', x === b));
+  });
+  $('#pCc').addEventListener('input', e => { color = e.target.value; document.querySelectorAll('#pSw button').forEach(x => x.classList.remove('on')); });
+  $('#pOk').addEventListener('click', () => {
+    const np = { IMBAN: $('#pIm').value.trim(), SOBAN: $('#pSo').value.trim(), BIGO: $('#pBi').value.trim(), COLOR: color };
+    if (JSON.stringify(np) !== JSON.stringify(f.props)) { if (!isNew) pushHist(); Object.assign(f.props, np); }
+    closeSheet(); changed(); renderCtx();
+  });
+  if (isNew) $('#pDel').addEventListener('click', () => {
+    S.features = S.features.filter(x => x !== f); S.undo.pop(); S.sel = null; closeSheet(); changed(); renderCtx();
+  });
+}
+
+function confirmBox(msg, okText, ok) {
+  openSheet(`<h2>${esc(msg)}</h2><div class="btns"><button class="btn" id="cNo">취소</button><button class="btn del" id="cYes">${esc(okText)}</button></div>`);
+  $('#cNo').addEventListener('click', closeSheet);
+  $('#cYes').addEventListener('click', () => { closeSheet(); ok(); });
+}
+
+function renameBox() {
+  openSheet(`<h2>도면 이름</h2><input type="text" id="nIn" value="${esc(S.name)}" placeholder="예: 2027 양양 숲가꾸기">
+    <div class="btns"><button class="btn pri" id="nOk">저장</button></div>`);
+  $('#nOk').addEventListener('click', () => { S.name = $('#nIn').value.trim() || '새 도면'; closeSheet(); updTitle(); save(); });
+}
+function updTitle() {
+  const tot = S.features.reduce((s, f) => s + areaOf(f), 0);
+  $('#title').innerHTML = `${esc(S.name)}<small>${S.features.length}개 소반 · ${tot.toFixed(2)}ha</small>`;
+}
+
+const mi = (icon, a, t, sub, tog) => `<button data-m="${a}"><svg class="i"><use href="#i-${icon}"/></svg><span>${t}${sub ? `<small>${sub}</small>` : ''}</span>${tog !== undefined ? `<span class="tog ${tog ? 'on' : ''}"></span>` : ''}</button>`;
+function openMenu() {
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.zip', { type: 'application/zip' })] }));
+  openSheet(`<h2>메뉴</h2><div class="menu">
+    ${mi('down', 'export', 'SHP 내보내기', 'EPSG:5186 · zip 파일로 휴대폰에 저장')}
+    ${canShare ? mi('share', 'share', 'SHP 보내기', '카카오톡·메일 등으로 PC에 전달') : ''}
+    ${mi('down', 'offline', '오프라인 지도 받기', '인터넷 없는 산에서도 위성사진·GPS 사용')}
+    ${mi('up', 'import', 'SHP 불러오기', 'QGIS에서 만든 zip 또는 shp·dbf·prj 파일')}
+    ${mi('layers', 'layers', '불러온 레이어 관리', `${S.refs.length}개`)}
+    ${mi('text', 'rename', '도면 이름 바꾸기', esc(S.name))}
+    ${mi('pen', 'pen', '펜 전용 그리기', '켜면 손가락은 지도 이동, 펜만 그리기', S.settings.penOnly)}
+    ${mi('edit', 'area', '지도에 면적 표시', '', S.settings.showArea)}
+    ${mi('new', 'new', '새 도면 시작', '현재 도면을 지움')}
+    ${mi('help', 'help', '사용 방법')}
+  </div>`);
+  sheet.querySelector('.menu').addEventListener('click', e => {
+    const b = e.target.closest('button[data-m]'); if (!b) return;
+    const a = b.dataset.m;
+    if (a === 'pen' || a === 'area') {
+      const k = a === 'pen' ? 'penOnly' : 'showArea';
+      S.settings[k] = !S.settings[k]; b.querySelector('.tog').classList.toggle('on', S.settings[k]);
+      save(); map.redraw(); renderCtx(); return;
+    }
+    closeSheet();
+    ({ export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp })[a]();
+  });
+}
+$('#menuBtn').addEventListener('click', openMenu);
+$('#title').addEventListener('click', renameBox);
+
+function newDrawing() {
+  confirmBox('현재 도면을 지우고 새로 시작할까요? 내보내지 않은 내용은 사라집니다.', '새로 시작', () => {
+    S.features = []; S.undo = []; S.redo = []; S.sel = null; S.editing = false; S.name = '새 도면'; S.nextId = 1;
+    changed(); updTitle(); renderCtx();
+  });
+}
+
+function openHelp() {
+  openSheet(`<h2>사용 방법</h2><div class="help">
+    <p><b>소반 그리기</b> — 자유곡선은 손가락이나 펜으로 경계를 한 번에 둘러 그립니다. 점 찍기는 꼭짓점을 차례로 누르고, 첫 점을 다시 누르면 완성됩니다. 다른 소반의 꼭짓점 가까이 누르면 그 점에 붙습니다.</p>
+    <p><b>제외지</b> — 소반을 선택한 뒤 제외지 경계를 소반 안쪽에 그리면 구멍이 뚫리고 면적에서 빠집니다.</p>
+    <p><b>수정</b> — 선택·이동에서 소반을 누르고 꼭짓점 편집을 누르세요. 점을 끌어 옮기고, 점을 눌러 삭제합니다.</p>
+    <p><b>지도 이동</b> — 그리는 중에는 두 손가락으로 움직이고 확대합니다. 메뉴의 펜 전용 그리기를 켜면 손가락 한 개로도 움직입니다.</p>
+    <p><b>QGIS로 보내기</b> — 메뉴의 SHP 내보내기로 zip을 저장하거나 SHP 보내기로 PC에 전달합니다. QGIS에서 zip을 그대로 끌어다 놓으면 EPSG:5186으로 열립니다.</p>
+    <p><b>오프라인 지도</b> — 메뉴의 오프라인 지도 받기로 인터넷이 될 때 위성사진을 저장해 두세요. 산속에서 인터넷이 끊기면 저장된 사진이 나오고, GPS 버튼으로 현재 위치를 볼 수 있습니다. 화면 왼쪽 위에 "오프라인" 표시가 뜹니다.</p>
+    <p><b>경영계획구 경계</b> — 레이어 버튼 → 경계 파일 넣기로 「경영계획구경계.json」을 한 번 넣어 두면 양양·현북·만월산 소반 경계가 표시됩니다. 선택·이동 상태에서 경계 안을 누르면 임반·소반·면적이 나오고, 소반을 그릴 때 경계 꼭짓점에 붙습니다. 레이어 버튼에서 끄고 켤 수 있습니다.</p>
+    <p><b>QGIS에서 가져오기</b> — SHP 불러오기로 zip이나 shp·dbf·prj 파일을 함께 고릅니다. IMBAN·SOBAN 필드가 있으면 편집용 도면으로 넣을 수 있습니다.</p>
+  </div><div class="btns"><button class="btn pri" id="hOk">확인</button></div>`);
+  $('#hOk').addEventListener('click', closeSheet);
+}
+
+// ---------- 내보내기 ----------
+function fileBase() {
+  const d = new Date(), ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  return (S.name.replace(/[\\/:*?"<>|\s]+/g, '_') || '도면') + '_' + ymd;
+}
+async function exportShp(share) {
+  if (!S.features.length) { toast('내보낼 소반이 없습니다.'); return; }
+  const base = fileBase();
+  const out = writeShapefile(S.features.map(f => ({ rings: f.rings, props: { ...f.props, AREA_HA: +areaOf(f).toFixed(4) } })), 5186);
+  const zip = makeZip(['shp', 'shx', 'dbf', 'prj', 'cpg'].map(k => ({ name: `${base}.${k}`, data: out[k] })));
+  const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+  // 일부 브라우저가 한글 다운로드 이름을 무시하므로 zip 이름은 영문, 안의 SHP는 도면 이름 사용
+  const file = new File([zip], `forestmap_${base.slice(-8)}_${hm}.zip`, { type: 'application/zip' });
+  if (share) {
+    try { await navigator.share({ files: [new File([zip], base + '.zip', { type: 'application/zip' })], title: S.name }); return; }
+    catch (e) { if (e.name === 'AbortError') return; toast('공유하지 못해 파일로 저장합니다.'); }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => a.remove(), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  toast(`${file.name} 저장 (다운로드 폴더) · QGIS 레이어 이름: ${base}`);
+}
+
+// ---------- 불러오기 ----------
+$('#fileIn').addEventListener('change', async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
+  try {
+    const groups = new Map();
+    const put = (name, data) => {
+      const m = name.match(/^(.*)\.(shp|dbf|prj|cpg|shx)$/i); if (!m) return;
+      const base = m[1].split('/').pop();
+      if (!groups.has(base)) groups.set(base, {});
+      groups.get(base)[m[2].toLowerCase()] = data;
+    };
+    for (const f of files) {
+      const u8 = new Uint8Array(await f.arrayBuffer());
+      if (/\.zip$/i.test(f.name)) for (const [n, d] of await readZip(u8)) put(n, d);
+      else put(f.name, u8);
+    }
+    const loaded = [];
+    for (const [name, g] of groups) {
+      if (!g.shp) continue;
+      const r = readShapefile(g);
+      if (r.error) { toast(`${name}: ${r.error}`); continue; }
+      if (!g.prj) toast(`${name}: prj 파일이 없어 좌표계를 추정했습니다.`);
+      loaded.push({ name, ...r });
+    }
+    if (!loaded.length) { toast('shp 파일을 찾지 못했습니다. zip 또는 shp·dbf·prj를 함께 골라 주세요.'); return; }
+    for (const L of loaded) await placeLayer(L);
+  } catch (err) { toast('불러오지 못했습니다: ' + err.message); }
+});
+
+const pick = (p, keys) => { for (const k of keys) if (p[k] !== undefined && p[k] !== '') return String(p[k]); return ''; };
+function placeLayer(L) {
+  return new Promise(resolve => {
+    const polys = L.features.filter(f => f.type === 'polygon');
+    const hasKeys = polys.length && polys.some(f => pick(f.props, ['IMBAN', '임반', 'SOBAN', '소반']));
+    const asRef = () => {
+      S.refs.push({ name: L.name, color: REF_COLORS[S.refs.length % REF_COLORS.length], visible: true, features: L.features });
+      saveRefs(); fitTo(L.features); map.redraw(); toast(`${L.name} 레이어를 불러왔습니다 (${L.features.length}개).`); resolve();
+    };
+    const asEdit = () => {
+      pushHist();
+      for (const f of polys) {
+        const c = pick(f.props, ['COLOR', '색상']);
+        S.features.push({ id: S.nextId++, rings: f.rings, props: {
+          IMBAN: pick(f.props, ['IMBAN', '임반']), SOBAN: pick(f.props, ['SOBAN', '소반']), BIGO: pick(f.props, ['BIGO', '비고']),
+          COLOR: /^#[0-9a-f]{6}$/i.test(c) ? c : PALETTE[S.features.length % PALETTE.length] } });
+      }
+      changed(); updTitle(); fitTo(polys); toast(`${polys.length}개 소반을 편집용 도면에 넣었습니다.`); resolve();
+    };
+    if (!hasKeys) return asRef();
+    openSheet(`<h2>${esc(L.name)}</h2><p>임반·소반 정보가 있는 도면입니다 (${polys.length}개). 어떻게 불러올까요?</p>
+      <div class="btns"><button class="btn" id="iRef">참고 레이어로 보기</button><button class="btn pri" id="iEd">편집용 도면에 넣기</button></div>`, resolve);
+    $('#iRef').addEventListener('click', () => { onClose = null; closeSheet(); asRef(); });
+    $('#iEd').addEventListener('click', () => { onClose = null; closeSheet(); asEdit(); });
+  });
+}
+
+function boundsOf(feats) {
+  const b = [Infinity, Infinity, -Infinity, -Infinity];
+  const add = ([x, y]) => { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); };
+  for (const f of feats) {
+    if (f.rings) f.rings.forEach(r => r.forEach(add));
+    else if (f.parts) f.parts.forEach(r => r.forEach(add));
+    else if (f.point) add(f.point);
+  }
+  return b[0] === Infinity ? null : b;
+}
+function fitTo(feats) { const b = boundsOf(feats); if (b) map.fitBounds(b); }
+
+function openLayers() {
+  const list = S.refs.length ? S.refs.map((L, i) => `<div class="lyr">
+      <input type="checkbox" data-v="${i}" ${L.visible ? 'checked' : ''} aria-label="보이기">
+      <span class="dot" style="background:${esc(L.color)}"></span>
+      <span class="nm">${esc(L.name)} <small>(${L.features.length})</small></span>
+      <button class="sm" data-g="${i}">이동</button><button class="sm" data-d="${i}">삭제</button></div>`).join('')
+    : '<p class="empty">불러온 레이어가 없습니다. 메뉴의 SHP 불러오기로 추가하세요.</p>';
+  const bm = Object.entries(BASEMAPS).map(([k, v]) => `<button class="sm" data-b="${k}" style="${S.settings.basemap === k ? 'background:#173324;color:#fff' : ''}">${v.name}</button>`).join(' ');
+  const blist = S.base.length ? S.base.map((L, i) => `<div class="lyr">
+      <input type="checkbox" data-bv="${i}" ${L.visible ? 'checked' : ''} aria-label="보이기">
+      <span class="dot" style="background:${esc(L.color)}"></span>
+      <span class="nm">${esc(L.name)} <small>(${L.features.length})</small></span>
+      <button class="sm" data-bg="${i}">이동</button></div>`).join('') : '<p class="empty">아직 넣지 않았습니다. 「경영계획구경계.json」 파일을 휴대폰에 받은 뒤 아래 버튼으로 넣어 주세요.</p>';
+  const bbtn = `<div style="margin-top:8px"><button class="sm" id="bAdd">${S.base.length ? '경계 파일 바꾸기' : '경계 파일 넣기'}</button>${S.base.length ? ' <button class="sm" id="bDel">경계 지우기</button>' : ''}</div>`;
+  openSheet(`<h2>레이어</h2><label>배경지도</label><div>${bm}</div><label>관할 경영계획구 경계</label>${blist}${bbtn}<label>불러온 레이어</label>${list}
+    <div class="btns"><button class="btn pri" id="lOk">닫기</button></div>`);
+  sheet.addEventListener('click', layerClick);
+  onClose = () => sheet.removeEventListener('click', layerClick);
+  $('#lOk').addEventListener('click', closeSheet);
+}
+function layerClick(e) {
+  const t = e.target;
+  if (t.dataset.bv !== undefined) { const L = S.base[+t.dataset.bv]; L.visible = t.checked; S.settings.baseVis[L.key] = t.checked; save(); map.redraw(); }
+  else if (t.dataset.bg !== undefined) { fitTo(S.base[+t.dataset.bg].features); closeSheet(); }
+  else if (t.id === 'bAdd') { closeSheet(); $('#baseIn').click(); }
+  else if (t.id === 'bDel') { closeSheet(); confirmBox('경영계획구 경계를 앱에서 지울까요? 다시 넣을 수 있습니다.', '지우기', removeBase); }
+  else if (t.dataset.v !== undefined) { S.refs[+t.dataset.v].visible = t.checked; saveRefs(); map.redraw(); }
+  else if (t.dataset.g !== undefined) { fitTo(S.refs[+t.dataset.g].features); closeSheet(); }
+  else if (t.dataset.d !== undefined) { S.refs.splice(+t.dataset.d, 1); saveRefs(); map.redraw(); closeSheet(); openLayers(); }
+  else if (t.dataset.b) { setBasemap(t.dataset.b); closeSheet(); openLayers(); }
+}
+function setBasemap(k) {
+  S.settings.basemap = k; map.basemap = BASEMAPS[k]; map.redraw(); save();
+}
+$('#baseBtn').addEventListener('click', () => {
+  const keys = Object.keys(BASEMAPS), k = keys[(keys.indexOf(S.settings.basemap) + 1) % keys.length];
+  setBasemap(k); toast('배경지도: ' + BASEMAPS[k].name);
+});
+$('#fitBtn').addEventListener('click', () => {
+  const all = [...S.features, ...S.refs.filter(L => L.visible).flatMap(L => L.features)];
+  if (!all.length) {
+    const bf = S.base.filter(L => L.visible).flatMap(L => L.features);
+    if (bf.length) { fitTo(bf); return; }
+    toast('표시할 도면이 없습니다.'); return;
+  }
+  fitTo(all);
+});
+
+// ---------- GPS ----------
+function startGps() {
+  if (!navigator.geolocation) { toast('이 기기에서는 위치를 쓸 수 없습니다.'); return; }
+  if (S.gpsWatch !== null) return;
+  S.follow = true; $('#gpsBtn').classList.add('on');
+  S.gpsWatch = navigator.geolocation.watchPosition(pos => {
+    const first = !S.gps;
+    S.gps = { lon: pos.coords.longitude, lat: pos.coords.latitude, acc: pos.coords.accuracy };
+    if (first || S.follow) { map.setView([S.gps.lon, S.gps.lat], first ? Math.max(map.zoom, 16) : undefined); S.follow = false; }
+    map.redraw();
+  }, err => {
+    toast(err.code === 1 ? '위치 권한을 허용해 주세요 (브라우저 설정).' : '위치를 찾지 못했습니다. 하늘이 트인 곳에서 다시 시도하세요.');
+    stopGps();
+  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+}
+function stopGps() {
+  if (S.gpsWatch !== null) navigator.geolocation.clearWatch(S.gpsWatch);
+  S.gpsWatch = null; S.gps = null; $('#gpsBtn').classList.remove('on'); map.redraw();
+}
+$('#gpsBtn').addEventListener('click', () => {
+  if (S.gpsWatch === null) startGps();
+  else if (S.gps && map.project(S.gps.lon, S.gps.lat).some((v, i) => Math.abs(v - (i ? map.h : map.w) / 2) > 30)) map.setView([S.gps.lon, S.gps.lat]);
+  else stopGps();
+});
+
+// ---------- 알림 ----------
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+// ---------- 경영계획구 경계 ----------
+const BASE_COLORS = { 양양: '#ffffff', 현북: '#ffd54f', 만월산: '#80deea' };
+// 경계 자료는 인터넷(공개 저장소)에 올리지 않고, 휴대폰에서 한 번 불러와 앱 저장소에 보관
+const DATA_CACHE = 'forestmap-data-v1', BASE_KEY = '/__base/kyeongyoung.json';
+async function loadBase() {
+  try {
+    let d = null;
+    if (typeof caches !== 'undefined') { const r = await (await caches.open(DATA_CACHE)).match(BASE_KEY); if (r) d = await r.json(); }
+    if (d) setBase(d);
+  } catch { /* 경계 자료가 없어도 앱은 동작 */ }
+}
+function setBase(d) {
+  S.base = d.layers.map(L => ({
+    name: L.name, key: L.key, color: BASE_COLORS[L.key] || '#ffffff',
+    visible: S.settings.baseVis[L.key] !== false,
+    features: L.features.map(f => {
+      const bb = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const [x, y] of f.r[0]) { if (x < bb[0]) bb[0] = x; if (y < bb[1]) bb[1] = y; if (x > bb[2]) bb[2] = x; if (y > bb[3]) bb[3] = y; }
+      return { type: 'polygon', rings: f.r, bb, props: { wp: L.key, i: f.i, s: f.s, a: f.a, v: f.v, j: f.j } };
+    }),
+  }));
+  map.redraw();
+}
+async function importBase(file) {
+  try {
+    const text = await file.text(), d = JSON.parse(text);
+    if (!d || !Array.isArray(d.layers) || !d.layers.length) throw new Error('경계 자료 형식이 아닙니다');
+    if (typeof caches !== 'undefined') await (await caches.open(DATA_CACHE)).put(BASE_KEY, new Response(text, { headers: { 'Content-Type': 'application/json' } }));
+    setBase(d); fitTo(S.base.flatMap(L => L.features));
+    toast(`경영계획구 경계를 넣었습니다: ${S.base.map(L => `${L.key} ${L.features.length}`).join(', ')}개 소반`);
+  } catch (e) { toast('경계 파일을 넣지 못했습니다: ' + e.message); }
+}
+async function removeBase() {
+  if (typeof caches !== 'undefined') await (await caches.open(DATA_CACHE)).delete(BASE_KEY);
+  S.base = []; map.redraw(); toast('경영계획구 경계를 앱에서 지웠습니다.');
+}
+$('#baseIn').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importBase(f); });
+function viewBox(m, pad = 0) {
+  const a = m.unproject(-pad, m.h + pad), b = m.unproject(m.w + pad, -pad);
+  return [a[0], a[1], b[0], b[1]];
+}
+function drawBase(ctx, m, path) {
+  if (!S.base.length) return;
+  const vb = viewBox(m, 20), labels = [];
+  for (const L of S.base) {
+    if (!L.visible) continue;
+    ctx.strokeStyle = L.color; ctx.lineWidth = m.zoom >= 15 ? 1.6 : 1;
+    ctx.beginPath();
+    for (const f of L.features) {
+      const bb = f.bb;
+      if (bb[2] < vb[0] || bb[0] > vb[2] || bb[3] < vb[1] || bb[1] > vb[3]) continue;
+      for (const r of f.rings) r.forEach((p, i) => { const [x, y] = m.project(p[0], p[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      const [x1, y1] = m.project(bb[0], bb[3]), [x2, y2] = m.project(bb[2], bb[1]);
+      if (x2 - x1 > 56 && y2 - y1 > 30 && labels.length < 250) labels.push(f);
+    }
+    ctx.stroke();
+  }
+  if (m.zoom < 13) return;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const f of labels) {
+    const sr = f.rings[0].map(p => m.project(p[0], p[1]));
+    let [cx, cy] = centroid(sr);
+    const srs = [sr];
+    if (!pointInPoly([cx, cy], srs)) [cx, cy] = interiorPoint(srs, cy);
+    halo(ctx, `${f.props.i}-${f.props.s}`, cx, cy, '600 12px sans-serif');
+  }
+}
+function baseAt(ll) {
+  for (const L of S.base) if (L.visible) for (const f of L.features) {
+    const b = f.bb;
+    if (ll[0] >= b[0] && ll[0] <= b[2] && ll[1] >= b[1] && ll[1] <= b[3] && pointInPoly(ll, f.rings)) return f;
+  }
+  return null;
+}
+// 그린 면과 가장 많이 겹치는 경영계획구 소반 찾기 (중심점 + 꼭짓점 표본으로 투표)
+function baseUnder(ring) {
+  if (!S.base.length) return null;
+  const pts = [centroid(ring)], step = Math.max(1, Math.floor(ring.length / 24));
+  for (let i = 0; i < ring.length; i += step) pts.push(ring[i]);
+  const votes = new Map();
+  pts.forEach((p, k) => { const f = baseAt(p); if (f) votes.set(f, (votes.get(f) || 0) + (k === 0 ? 3 : 1)); });
+  let best = null, n = 0;
+  for (const [f, v] of votes) if (v > n) { best = f; n = v; }
+  return best;
+}
+function baseInfo(f) {
+  const p = f.props;
+  return `${p.wp} ${p.i}임반 ${p.s}소반` + (p.a ? ` · ${p.a}ha` : '') + (p.v ? ` · ha당 ${p.v}㎥` : '') + (p.j ? `\n${shortAddr(p.j)}` : '');
+}
+function shortAddr(j) {
+  const a = j.split(',').map(x => x.trim()).filter(Boolean);
+  return a.length > 1 ? `${a[0]} 외 ${a.length - 1}필지` : (a[0] || '');
+}
+
+// ---------- 인터넷 연결 표시 ----------
+function updNet() {
+  const off = navigator.onLine === false;
+  $('#net').classList.toggle('show', off);
+}
+addEventListener('online', updNet); addEventListener('offline', updNet);
+
+// ---------- 오프라인 지도 받기 ----------
+let dl = null; // 진행 중인 내려받기 {ctrl, st}
+const ZOOM_OPTS = [
+  { z: 15, t: '대략', d: '임반 구분 정도' },
+  { z: 16, t: '보통', d: '소반·임도 구분' },
+  { z: 17, t: '자세히', d: '수관·작업로 구분' },
+  { z: 18, t: '아주 자세히', d: '개별 나무 수준' },
+];
+const MAX_TILES = 80000;
+function offlineTiles(area, zmax) {
+  let boxes;
+  if (area === 'base') boxes = S.base.filter(L => L.visible).flatMap(L => L.features.map(f => f.bb));
+  else boxes = [viewBox(map)];
+  if (!boxes.length) return [];
+  return tilesForBoxes(boxes, area === 'base' ? 8 : Math.max(8, Math.min(zmax, Math.floor(map.zoom) - 3)), zmax);
+}
+async function openOffline() {
+  if (dl) { showProgress(); return; }
+  const hasBase = S.base.some(L => L.visible);
+  let area = hasBase ? 'base' : 'view', zmax = hasBase ? 16 : 18;
+  const [cnt, use] = await Promise.all([savedCount(), usageMB()]);
+  const render = () => {
+    const tiles = offlineTiles(area, zmax), mb = estimateMB(tiles), tooMany = tiles.length > MAX_TILES;
+    openSheet(`<h2>오프라인 지도 받기</h2>
+      <p class="area">인터넷이 될 때(와이파이 권장) 위성사진을 휴대폰에 저장해 두면, 산속에서 인터넷이 끊겨도 저장된 사진 위에 GPS 현재 위치가 표시됩니다.</p>
+      <p class="area">지금 저장된 지도: <b>${cnt.toLocaleString()}</b>장${use ? ` · 앱 사용 용량 약 ${Math.round(use.used)}MB` : ''}${navigator.onLine === false ? ' · <span style="color:#b3261e">지금 인터넷 연결 없음</span>' : ''}</p>
+      <label>받을 범위</label>
+      <div class="seg" style="background:#e8efe4" id="oArea">
+        <button data-a="base" class="${area === 'base' ? 'on' : ''}" ${hasBase ? '' : 'disabled'} style="color:#18231c">관할 경영계획구 전체</button>
+        <button data-a="view" class="${area === 'view' ? 'on' : ''}" style="color:#18231c">지금 화면 범위</button>
+      </div>
+      <label>얼마나 자세히</label>
+      <div class="seg" style="background:#e8efe4;flex-wrap:wrap" id="oZoom">
+        ${ZOOM_OPTS.map(o => `<button data-z="${o.z}" class="${zmax === o.z ? 'on' : ''}" style="color:#18231c">${o.t}</button>`).join('')}
+      </div>
+      <p class="area">${ZOOM_OPTS.find(o => o.z === zmax).d} (확대 ${zmax}단계까지)<br>
+        예상: <b>${tiles.length.toLocaleString()}</b>장 · 약 <b>${mb < 10 ? mb.toFixed(1) : Math.round(mb)}MB</b>${tooMany ? '<br><span style="color:#b3261e">범위가 너무 넓습니다. "지금 화면 범위"로 사업지만 받거나 자세히 단계를 낮춰 주세요.</span>' : mb > 500 ? '<br><span style="color:#b3261e">용량이 큽니다. 와이파이에서 받으세요.</span>' : ''}</p>
+      <p class="area" style="font-size:12.5px">추천: 경영계획구 전체는 "보통"으로 받고, 사업지는 그 자리로 이동해 "지금 화면 범위"를 "아주 자세히"로 한 번 더 받으세요. 이미 받은 사진은 다시 받지 않습니다.</p>
+      <div class="menu"><button data-o="auto"><span>본 지도 자동 저장<small>인터넷으로 본 위성사진도 자동으로 휴대폰에 저장</small></span><span class="tog ${map.autoSave ? 'on' : ''}"></span></button></div>
+      <div class="btns"><button class="btn del" id="oClr">저장된 지도 지우기</button><button class="btn pri" id="oGo" ${tooMany || !tiles.length ? 'disabled' : ''}>받기 시작</button></div>`);
+    $('#oArea').addEventListener('click', e => { const b = e.target.closest('button[data-a]'); if (b && !b.disabled) { area = b.dataset.a; render(); } });
+    $('#oZoom').addEventListener('click', e => { const b = e.target.closest('button[data-z]'); if (b) { zmax = +b.dataset.z; render(); } });
+    sheet.querySelector('[data-o=auto]').addEventListener('click', e => {
+      map.autoSave = !map.autoSave; S.settings.autoSave = map.autoSave; save();
+      e.currentTarget.querySelector('.tog').classList.toggle('on', map.autoSave);
+    });
+    $('#oClr').addEventListener('click', () => confirmBox(`저장된 지도 ${cnt.toLocaleString()}장을 모두 지울까요? 그린 도면은 지워지지 않습니다.`, '지우기', async () => {
+      await clearTiles(); map.tiles.clear(); map.redraw(); toast('저장된 지도를 지웠습니다.');
+    }));
+    $('#oGo').addEventListener('click', () => startDownload(tiles));
+  };
+  render();
+}
+async function startDownload(tiles) {
+  closeSheet();
+  if (navigator.onLine === false) { toast('인터넷에 연결된 뒤 받아 주세요.'); return; }
+  askPersist();
+  const ctrl = new AbortController();
+  dl = { ctrl, st: { total: tiles.length, done: 0, saved: 0, skipped: 0, failed: 0, bytes: 0 } };
+  let lock = null;
+  try { lock = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지 미지원 */ }
+  showProgress();
+  const st = await downloadTiles(map.basemap.url, tiles, { signal: ctrl.signal, onProgress: s => { dl.st = s; updProgress(); } });
+  try { lock && lock.release(); } catch { /* 무시 */ }
+  dl = null; $('#dlBadge').classList.remove('show'); closeSheet(); map.redraw();
+  if (st.full) toast(`휴대폰 저장 공간이 부족해 멈췄습니다. ${st.saved.toLocaleString()}장 저장.`);
+  else if (st.cancelled) toast(`중지했습니다. ${(st.saved + st.skipped).toLocaleString()}장까지 저장되어 있습니다.`);
+  else toast(`오프라인 지도 저장 완료: 새로 ${st.saved.toLocaleString()}장 (${(st.bytes / 1048576).toFixed(0)}MB)` + (st.failed ? `, 받지 못한 ${st.failed}장` : ''));
+}
+function showProgress() {
+  openSheet(`<h2>오프라인 지도 받는 중</h2>
+    <p class="area" id="pTxt"></p>
+    <div style="height:12px;background:#e8efe4;border-radius:6px;overflow:hidden"><div id="pBar" style="height:100%;width:0;background:#21462f"></div></div>
+    <p class="area" style="font-size:12.5px">받는 동안 앱을 닫거나 화면을 끄지 마세요. 중간에 멈춰도 받은 만큼은 저장되고, 다시 받으면 이어서 받습니다.</p>
+    <div class="btns"><button class="btn" id="pHide">지도 보기</button><button class="btn del" id="pStop">중지</button></div>`);
+  $('#pHide').addEventListener('click', closeSheet);
+  $('#pStop').addEventListener('click', () => dl && dl.ctrl.abort());
+  updProgress();
+}
+function updProgress() {
+  if (!dl) return;
+  const s = dl.st, pct = s.total ? Math.floor(s.done / s.total * 100) : 0;
+  const t = $('#pTxt'), b = $('#pBar');
+  if (t) t.innerHTML = `<b>${pct}%</b> · ${s.done.toLocaleString()} / ${s.total.toLocaleString()}장 (새로 받음 ${s.saved.toLocaleString()}, 이미 있음 ${s.skipped.toLocaleString()}${s.failed ? `, 실패 ${s.failed}` : ''}) · ${(s.bytes / 1048576).toFixed(1)}MB`;
+  if (b) b.style.width = pct + '%';
+  $('#dlBadge').classList.toggle('show', !!dl);
+  $('#dlBadge').textContent = `지도 받는 중 ${pct}%`;
+}
+$('#dlBadge').addEventListener('click', showProgress);
+
+// ---------- 시작 ----------
+const v = load(); loadRefs();
+map.basemap = BASEMAPS[S.settings.basemap] || BASEMAPS.sat;
+if (v) map.setView([v.lon, v.lat], v.zoom); else map.setView([128.55, 38.05], 11);
+map.autoSave = S.settings.autoSave !== false;
+updTitle(); updTools(); updScale(); renderCtx(); updNet();
+loadBase().then(() => { if (!v && S.base.length) fitTo(S.base.flatMap(L => L.features)); });
+window.__app = { S, map, setTool, openOffline, loadBase };

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#173324">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>산림 도면</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+:root{--green:#173324;--green2:#21462f;--ink:#f3f6f1;--muted:#a9bcae;--accent:#d7f25c;--danger:#ff6b5b;--sheet:#fbfcf8;--sheet-ink:#18231c;--line:#d9e1d6}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--green);color:var(--ink);font:15px/1.45 -apple-system,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;overscroll-behavior:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+#app{position:fixed;inset:0;display:flex;flex-direction:column}
+#top{display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top) + 6px) 10px 6px;background:var(--green);z-index:3}
+#title{flex:1;text-align:left;font-weight:700;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:8px 4px}
+#title small{font-weight:400;color:var(--muted);font-size:13px;margin-left:6px}
+.ib{width:44px;height:44px;display:grid;place-items:center;border-radius:12px}
+.ib:active{background:var(--green2)}
+svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#mapwrap{position:relative;flex:1;overflow:hidden;touch-action:none}
+#map{position:absolute;inset:0;touch-action:none;display:block}
+#fabs{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:8px}
+.fab{width:46px;height:46px;border-radius:14px;background:rgba(23,51,36,.92);display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.fab.on{background:var(--accent);color:var(--green)}
+#scale{position:absolute;left:10px;bottom:8px;font-size:12px;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}
+#attr{position:absolute;right:6px;bottom:4px;font-size:10px;color:#fff;opacity:.75;text-shadow:0 0 2px #000;pointer-events:none}
+#ctx{background:var(--green2);padding:8px 10px;display:none;gap:8px;align-items:center;flex-wrap:wrap;z-index:3}
+#ctx.show{display:flex}
+#ctx .msg{flex:1 1 160px;font-size:14px;color:var(--ink)}
+#ctx .msg b{color:var(--accent)}
+.chip{min-height:40px;padding:0 14px;border-radius:20px;background:rgba(255,255,255,.1);font-size:14px;white-space:nowrap}
+.chip.pri{background:var(--accent);color:var(--green);font-weight:700}
+.chip.warn{color:#ffd0ca}
+.chip:disabled{opacity:.35}
+.seg{display:flex;background:rgba(0,0,0,.25);border-radius:20px;padding:3px}
+.seg button{min-height:36px;padding:0 12px;border-radius:17px;font-size:14px;color:var(--muted)}
+.seg button.on{background:var(--ink);color:var(--green);font-weight:700}
+#tools{display:grid;grid-template-columns:repeat(6,1fr);background:var(--green);padding:4px 4px calc(env(safe-area-inset-bottom) + 4px);z-index:3}
+#tools button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;font-size:11.5px;color:var(--muted);border-radius:12px;min-height:54px}
+#tools button.on{color:var(--accent)}
+#tools button:disabled{opacity:.3}
+#toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:rgba(10,20,14,.94);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;max-width:88vw;text-align:center;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}
+#toast.show{opacity:1}
+#toast{white-space:pre-line}
+.badge{position:absolute;left:10px;top:10px;padding:6px 10px;border-radius:10px;font-size:12.5px;font-weight:700;display:none;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.badge.show{display:block}
+#net{background:#ffd54f;color:#3b2a00}
+#dlBadge{top:44px;background:rgba(23,51,36,.95);color:#d7f25c}
+.btn:disabled{opacity:.4}
+.seg button:disabled{opacity:.35}
+.back{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;z-index:10;align-items:flex-end;justify-content:center}
+.back.show{display:flex}
+.sheet{background:var(--sheet);color:var(--sheet-ink);width:min(560px,100%);max-height:86vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px)}
+.sheet h2{font-size:18px;margin:0 0 12px}
+.sheet .row{display:flex;gap:10px}
+.sheet .row>*{flex:1}
+.sheet label{display:block;font-size:13px;color:#56665b;margin:10px 0 4px}
+.sheet input[type=text],.sheet textarea{width:100%;font:inherit;font-size:16px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--sheet-ink)}
+.sheet textarea{min-height:64px;resize:vertical}
+.sw{display:flex;flex-wrap:wrap;gap:8px}
+.sw button{width:38px;height:38px;border-radius:50%;border:3px solid transparent}
+.sw button.on{border-color:var(--sheet-ink)}
+.sw input[type=color]{width:38px;height:38px;border:0;padding:0;background:none}
+.btns{display:flex;gap:8px;margin-top:16px}
+.btn{flex:1;min-height:48px;border-radius:12px;background:#e8efe4;font-weight:700}
+.btn.pri{background:var(--green);color:#fff}
+.btn.del{background:#fde7e4;color:#b3261e}
+.area{margin-top:10px;font-size:14px;color:#56665b}
+.area b{font-size:20px;color:var(--sheet-ink)}
+.menu button{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:13px 6px;border-bottom:1px solid #edf1ea;font-size:15.5px}
+.menu button small{display:block;color:#6b7a70;font-size:12.5px}
+.menu svg.i{flex:none;color:var(--green2)}
+.tog{margin-left:auto;width:46px;height:28px;border-radius:14px;background:#c9d3c6;position:relative;flex:none}
+.tog::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:left .15s}
+.tog.on{background:var(--green2)}.tog.on::after{left:21px}
+.lyr{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #edf1ea}
+.lyr .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lyr .dot{width:14px;height:14px;border-radius:3px;flex:none}
+.sm{min-height:36px;padding:0 10px;border-radius:9px;background:#e8efe4;font-size:13px}
+.help p{margin:6px 0;font-size:14.5px}
+.help b{color:var(--green2)}
+.empty{color:#6b7a70;font-size:14px;padding:8px 0}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-gps" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M5 12l5 5 9-11"/></symbol>
+  <symbol id="i-sel" viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></symbol>
+  <symbol id="i-poly" viewBox="0 0 24 24"><path d="M5 8l6-4 8 5-2 10H7z"/><circle cx="5" cy="8" r="1.5"/><circle cx="19" cy="9" r="1.5"/></symbol>
+  <symbol id="i-hole" viewBox="0 0 24 24"><path d="M3 5l8-2 10 4-2 13H5z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+  <symbol id="i-ruler" viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 20h16"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16z"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M12 6v13"/></symbol>
+  <symbol id="i-new" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M12 10v6M9 13h6"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 015 .5c0 1.7-2.5 2-2.5 4M12 17.5v.01"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+</svg>
+
+<div id="app">
+  <div id="top">
+    <button id="title" aria-label="도면 이름 바꾸기"></button>
+    <button class="ib" id="menuBtn" aria-label="메뉴"><svg class="i"><use href="#i-menu"/></svg></button>
+  </div>
+  <div id="mapwrap">
+    <canvas id="map"></canvas>
+    <div id="fabs">
+      <button class="fab" id="gpsBtn" aria-label="현재 위치"><svg class="i"><use href="#i-gps"/></svg></button>
+      <button class="fab" id="baseBtn" aria-label="배경지도 바꾸기"><svg class="i"><use href="#i-layers"/></svg></button>
+      <button class="fab" id="fitBtn" aria-label="전체 보기"><svg class="i"><use href="#i-fit"/></svg></button>
+    </div>
+    <div class="badge" id="net">오프라인 · 저장된 지도 사용 중</div>
+    <button class="badge" id="dlBadge"></button>
+    <div id="scale"></div>
+    <div id="attr">Esri, Maxar · © OpenStreetMap</div>
+  </div>
+  <div id="ctx"></div>
+  <div id="tools">
+    <button data-tool="select" class="on"><svg class="i"><use href="#i-sel"/></svg>선택·이동</button>
+    <button data-tool="draw"><svg class="i"><use href="#i-poly"/></svg>소반 그리기</button>
+    <button data-tool="hole"><svg class="i"><use href="#i-hole"/></svg>제외지</button>
+    <button data-tool="measure"><svg class="i"><use href="#i-ruler"/></svg>측정</button>
+    <button id="undoBtn"><svg class="i"><use href="#i-undo"/></svg>되돌리기</button>
+    <button id="redoBtn"><svg class="i"><use href="#i-redo"/></svg>다시하기</button>
+  </div>
+</div>
+
+<div class="back" id="sheetBack"><div class="sheet" id="sheet"></div></div>
+<div id="toast"></div>
+<input type="file" id="baseIn" accept=".json,application/json" hidden>
+<input type="file" id="fileIn" multiple accept=".zip,.shp,.dbf,.prj,.cpg,.shx" hidden>
+
+<script type="module" src="js/app.js"></script>
+<script>
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
