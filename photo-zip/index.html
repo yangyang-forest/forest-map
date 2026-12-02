@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>사진 줄이기·묶기</title>
+<meta name="theme-color" content="#1f5136">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f2,#101611);--paper:light-dark(#ffffff,#18211a);--ink:light-dark(#18241b,#e8efe8);--mute:light-dark(#5b6b5e,#9fb2a3);--line:light-dark(#dde5dc,#2a3a2d);--green:#1f5136;--green2:light-dark(#e3efe5,#1d3324);--acc:#e0601e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+header{background:var(--green);color:#fff;padding:clamp(22px,4vw,44px) max(5vw,16px) clamp(56px,7vw,80px)}
+header h1{margin:0;font-size:clamp(30px,6vw,46px);line-height:1.1;font-weight:800;text-wrap:balance}
+header p{margin:8px 0 0;opacity:.88;max-width:40em}
+main{max-width:1100px;margin:-44px auto 40px;padding:0 max(4vw,12px);display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:860px){main{grid-template-columns:minmax(0,360px) minmax(0,1fr);align-items:start}}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 8px 24px -16px rgba(0,0,0,.35)}
+h2{font-size:17px;margin:0 0 10px;font-weight:800}
+.pick{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:150px;border:2px dashed var(--green);border-radius:14px;background:var(--green2);cursor:pointer;text-align:center;padding:16px;font-weight:600}
+.pick svg{width:48px;height:48px}
+.pick small{font-weight:400;color:var(--mute)}
+.pick.on{outline:3px solid var(--acc)}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+.chips{display:grid;gap:8px}
+.chip{display:block;text-align:left;width:100%;min-height:52px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink);border-radius:12px;padding:9px 12px;font:inherit;cursor:pointer}
+.chip b{display:block;font-size:15px}.chip span{font-size:13px;color:var(--mute)}
+.chip[aria-pressed=true]{border-color:var(--green);background:var(--green2);box-shadow:inset 4px 0 0 var(--green)}
+label.f{display:block;font-size:14px;font-weight:600;margin:14px 0 6px}
+input[type=text]{width:100%;font:inherit;font-size:16px;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input[type=range]{flex:1;accent-color:var(--green);min-height:44px}
+.btn{min-height:48px;border:0;border-radius:12px;padding:0 18px;font:inherit;font-weight:800;cursor:pointer;background:var(--acc);color:#fff}
+.btn.sub{background:var(--green2);color:var(--ink);font-weight:600}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,.pick:focus-within,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.sum{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:10px;align-items:center;text-align:center;padding:6px 0 14px}
+.sum .n{font-size:clamp(24px,6vw,36px);font-weight:800;line-height:1.1;white-space:nowrap}
+.sum .l{font-size:13px;color:var(--mute)}
+.sum .after .n{color:var(--green)}
+@media(prefers-color-scheme:dark){.sum .after .n{color:#7fd39b}}
+.arrow{font-size:26px;color:var(--acc);font-weight:800}
+.bar{height:10px;border-radius:6px;background:var(--line);overflow:hidden;margin:4px 0 6px}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+.msg{font-size:14px;color:var(--mute);min-height:1.5em;margin:6px 0 0}
+.msg.err{color:#c0392b}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px;margin-top:14px}
+.ph{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--bg);font-size:12px}
+.ph img{display:block;width:100%;aspect-ratio:1;object-fit:cover;background:var(--line)}
+.ph div{padding:5px 7px;line-height:1.35}
+.ph .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.ph .sz{color:var(--mute);white-space:nowrap}
+.empty{text-align:center;color:var(--mute);padding:28px 10px}
+.empty svg{width:120px;height:90px;display:block;margin:0 auto 8px}
+.tip{font-size:13px;color:var(--mute);margin:12px 0 0;padding-left:1.1em}
+.tip li{margin:3px 0}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>사진 줄이기·묶기</h1>
+  <p>휴대폰 사진 여러 장을 한 번에 작게 줄이고 ZIP 파일 하나로 묶습니다. 한글 문서에 넣어도 느려지지 않아요.</p>
+</header>
+
+<main>
+  <section class="card" aria-labelledby="h-set">
+    <h2 id="h-set">1. 사진 고르기</h2>
+    <label class="pick" id="drop">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="11" width="38" height="28" rx="5" fill="#1f5136"/><circle cx="24" cy="25" r="8" fill="#e3efe5"/><circle cx="24" cy="25" r="4.5" fill="#1f5136"/><rect x="15" y="7" width="12" height="6" rx="2" fill="#1f5136"/><circle cx="37" cy="17" r="2" fill="#e0601e"/></svg>
+      <span id="pickTxt">여기를 눌러 사진 고르기</span>
+      <small>여러 장을 한꺼번에 고를 수 있어요</small>
+      <input type="file" id="file" accept="image/*" multiple>
+    </label>
+
+    <h2 style="margin-top:18px">2. 크기 정하기</h2>
+    <div class="chips" role="group" aria-label="크기">
+      <button class="chip" data-p="doc" aria-pressed="true"><b>한글 문서용 (추천)</b><span>긴 쪽 1280픽셀 · 한 장 약 150~300KB</span></button>
+      <button class="chip" data-p="min" aria-pressed="false"><b>최소 용량</b><span>긴 쪽 1024픽셀 · 한 장 약 80~150KB</span></button>
+      <button class="chip" data-p="hi" aria-pressed="false"><b>고화질 보고용</b><span>긴 쪽 1600픽셀 · 한 장 약 300~500KB</span></button>
+      <button class="chip" data-p="my" aria-pressed="false"><b>직접 정하기</b><span id="myTxt">아래 막대로 조절</span></button>
+    </div>
+    <div id="myBox" hidden>
+      <label class="f" for="w">긴 쪽 크기: <span id="wv">1280</span>픽셀</label>
+      <div class="row"><input type="range" id="w" min="640" max="2560" step="80" value="1280"></div>
+      <label class="f" for="q">화질: <span id="qv">70</span>%</label>
+      <div class="row"><input type="range" id="q" min="40" max="95" step="5" value="70"></div>
+    </div>
+
+    <label class="f" for="pre">파일 이름 (비워 두면 원래 이름 그대로)</label>
+    <input type="text" id="pre" placeholder="예: 31임반 현장사진" autocomplete="off">
+    <p class="msg" style="margin-top:4px">적으면 「31임반 현장사진_01.jpg」처럼 번호가 붙어요.</p>
+  </section>
+
+  <section class="card" aria-labelledby="h-out">
+    <h2 id="h-out">3. 결과 확인하고 저장하기</h2>
+    <div class="sum" aria-live="polite">
+      <div><div class="n" id="sBefore">0KB</div><div class="l">원래 용량</div></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="after"><div class="n" id="sAfter">0KB</div><div class="l" id="sRate">줄인 용량</div></div>
+    </div>
+    <div class="bar" aria-hidden="true"><i id="bar"></i></div>
+    <p class="msg" id="msg">사진을 고르면 바로 줄이기 시작합니다.</p>
+    <div class="row" style="margin-top:10px">
+      <button class="btn" id="save" disabled>ZIP 파일로 저장</button>
+      <button class="btn sub" id="share" disabled hidden>카톡 등으로 보내기</button>
+      <button class="btn sub" id="more" disabled>사진 더 넣기</button>
+      <button class="btn sub" id="clear" disabled>모두 지우기</button>
+    </div>
+    <div class="grid" id="grid">
+      <div class="empty" style="grid-column:1/-1">
+        <svg viewBox="0 0 120 90" aria-hidden="true"><rect x="10" y="22" width="100" height="62" rx="6" fill="#d9a066"/><path d="M10 28 60 58 110 28" fill="none" stroke="#b27a44" stroke-width="3"/><rect x="26" y="6" width="44" height="34" rx="3" fill="#fff" stroke="#1f5136" stroke-width="2" transform="rotate(-8 48 23)"/><rect x="50" y="10" width="44" height="34" rx="3" fill="#e3efe5" stroke="#1f5136" stroke-width="2" transform="rotate(7 72 27)"/><path d="M58 38l9-10 7 7 5-5 9 10z" fill="#1f5136" transform="rotate(7 72 27)"/></svg>
+        아직 고른 사진이 없어요.
+      </div>
+    </div>
+    <ul class="tip">
+      <li>사진은 이 휴대폰 안에서만 줄여지고, 밖으로 보내지지 않습니다.</li>
+      <li>저장한 ZIP 파일은 휴대폰 「내 파일 → 다운로드」 폴더에 들어갑니다.</li>
+      <li>줄인 사진에는 촬영 날짜·위치 정보가 빠집니다. 원본 사진은 지워지지 않으니 따로 보관하세요.</li>
+      <li>아이폰 HEIC 사진이 안 열리면 카메라 설정을 「호환성 우선」(JPG)으로 바꿔 주세요.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const P={doc:[1280,.7],min:[1024,.6],hi:[1600,.8]};
+let mode='doc',out=[],run=0,dl=null;
+
+const kb=b=>b>=1048576?(b/1048576).toFixed(1)+'MB':Math.max(1,Math.round(b/1024))+'KB';
+const opt=()=>mode==='my'?[+$('#w').value,+$('#q').value/100]:P[mode];
+const today=()=>{const d=new Date();return d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')};
+function say(t,err){const m=$('#msg');m.textContent=t;m.classList.toggle('err',!!err)}
+
+function loadImg(f){return new Promise((ok,no)=>{const u=URL.createObjectURL(f),i=new Image();i.onload=()=>{ok(i);URL.revokeObjectURL(u)};i.onerror=()=>{URL.revokeObjectURL(u);no(new Error('열 수 없음'))};i.src=u})}
+
+async function shrink(f,w,q){
+  let src;
+  try{src=await createImageBitmap(f,{imageOrientation:'from-image'})}catch(e){src=await loadImg(f)}
+  const iw=src.width,ih=src.height,k=Math.min(1,w/Math.max(iw,ih));
+  const cw=Math.max(1,Math.round(iw*k)),ch=Math.max(1,Math.round(ih*k));
+  const c=document.createElement('canvas');c.width=cw;c.height=ch;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,cw,ch);x.imageSmoothingQuality='high';x.drawImage(src,0,0,cw,ch);
+  if(src.close)src.close();
+  const b=await new Promise((ok,no)=>c.toBlob(v=>v?ok(v):no(new Error('변환 실패')),'image/jpeg',q));
+  c.width=c.height=0;
+  if(k===1&&f.type==='image/jpeg'&&f.size<=b.size)return f;
+  return b;
+}
+
+function names(){
+  const pre=$('#pre').value.trim().replace(/[\\/:*?"<>|]/g,''),used=new Set();
+  return out.map((o,i)=>{
+    let base=pre?pre+'_'+String(i+1).padStart(2,'0'):o.f.name.replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|]/g,'')||'사진';
+    let n=base+'.jpg',j=2;while(used.has(n))n=base+'('+(j++)+').jpg';used.add(n);return n;
+  });
+}
+
+const canShare=()=>{try{return !!(navigator.canShare&&navigator.canShare({files:[new File([new Blob(['x'])],'a.zip',{type:'application/zip'})]}))}catch(e){return false}};
+$('#share').hidden=!canShare();
+
+function draw(){
+  const done=out.filter(o=>o.b),before=done.reduce((s,o)=>s+o.f.size,0),after=done.reduce((s,o)=>s+o.b.size,0);
+  $('#sBefore').textContent=kb(before);$('#sAfter').textContent=kb(after);
+  $('#sRate').textContent=before?'줄인 용량 ('+Math.round((1-after/before)*100)+'% 감소)':'줄인 용량';
+  const busy=done.length+out.filter(o=>o.e).length<out.length;
+  $('#save').disabled=$('#share').disabled=busy||!done.length;$('#more').disabled=busy;$('#clear').disabled=busy||!out.length;
+  const nm=names(),g=$('#grid');
+  if(!out.length)return;
+  g.replaceChildren(...out.map((o,i)=>{
+    const d=document.createElement('div');d.className='ph';
+    const im=document.createElement('img');im.alt='';if(o.u)im.src=o.u;
+    const t=document.createElement('div');
+    const a=document.createElement('div');a.className='nm';a.textContent=nm[i];
+    const s=document.createElement('div');s.className='sz';
+    s.textContent=o.e?'열 수 없는 사진':o.b?kb(o.f.size)+' → '+kb(o.b.size):'줄이는 중…';
+    t.append(a,s);d.append(im,t);return d;
+  }));
+}
+
+async function work(){
+  const id=++run,[w,q]=opt();
+  for(const o of out){if(o.u)URL.revokeObjectURL(o.u);o.b=o.u=null;o.e=false}
+  draw();
+  for(let i=0;i<out.length;i++){
+    if(id!==run)return;
+    const o=out[i];
+    say((i+1)+' / '+out.length+'장 줄이는 중…');$('#bar').style.width=(i/out.length*100)+'%';
+    try{const b=await shrink(o.f,w,q);if(id!==run)return;o.b=b;o.u=URL.createObjectURL(b)}catch(e){o.e=true}
+    draw();
+  }
+  $('#bar').style.width='100%';
+  const bad=out.filter(o=>o.e).length;
+  say(out.length-bad+'장을 다 줄였습니다.'+(bad?' 열지 못한 사진 '+bad+'장은 빠집니다.':' 「ZIP 파일로 저장」을 누르세요.'),bad>0);
+}
+
+function add(list){
+  const imgs=[...list].filter(f=>f.type.startsWith('image/')||/\.(jpe?g|png|heic|webp)$/i.test(f.name));
+  if(!imgs.length){say('사진 파일이 아니에요. 다시 골라 주세요.',true);return}
+  for(const f of imgs)out.push({f,b:null,u:null,e:false});
+  $('#pickTxt').textContent='고른 사진 '+out.length+'장 (눌러서 더 넣기)';
+  work();
+}
+
+const CT=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;CT[n]=c>>>0}
+function crc(a){let c=0xFFFFFFFF;for(let i=0;i<a.length;i++)c=CT[(c^a[i])&255]^(c>>>8);return(c^0xFFFFFFFF)>>>0}
+
+function zip(items){
+  const enc=new TextEncoder(),parts=[],cd=[],d=new Date();let off=0;
+  const tm=(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1),dt=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate();
+  for(const it of items){
+    const n=enc.encode(it.name),c=crc(it.data),sz=it.data.length;
+    const h=new DataView(new ArrayBuffer(30));
+    h.setUint32(0,0x04034b50,true);h.setUint16(4,20,true);h.setUint16(6,0x0800,true);h.setUint16(10,tm,true);h.setUint16(12,dt,true);
+    h.setUint32(14,c,true);h.setUint32(18,sz,true);h.setUint32(22,sz,true);h.setUint16(26,n.length,true);
+    parts.push(h,n,it.data);
+    const e=new DataView(new ArrayBuffer(46));
+    e.setUint32(0,0x02014b50,true);e.setUint16(4,20,true);e.setUint16(6,20,true);e.setUint16(8,0x0800,true);e.setUint16(12,tm,true);e.setUint16(14,dt,true);
+    e.setUint32(16,c,true);e.setUint32(20,sz,true);e.setUint32(24,sz,true);e.setUint16(28,n.length,true);e.setUint32(42,off,true);
+    cd.push(e,n);off+=30+n.length+sz;
+  }
+  const cs=cd.reduce((s,x)=>s+x.byteLength,0),z=new DataView(new ArrayBuffer(22));
+  z.setUint32(0,0x06054b50,true);z.setUint16(8,items.length,true);z.setUint16(10,items.length,true);z.setUint32(12,cs,true);z.setUint32(16,off,true);
+  return new Blob([...parts,...cd,z],{type:'application/zip'});
+}
+
+async function makeZip(){
+  const nm=names(),items=[];
+  for(let i=0;i<out.length;i++)if(out[i].b)items.push({name:nm[i],data:new Uint8Array(await out[i].b.arrayBuffer())});
+  const blob=zip(items),pre=$('#pre').value.trim().replace(/[\\/:*?"<>|]/g,'');
+  return {blob,count:items.length,fn:(pre||'사진')+'_저용량_'+today()+'.zip'};
+}
+
+$('#file').addEventListener('change',e=>{add(e.target.files);e.target.value=''});
+const dz=$('#drop');
+dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('on')});
+dz.addEventListener('dragleave',()=>dz.classList.remove('on'));
+dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('on');add(e.dataTransfer.files)});
+$('#more').addEventListener('click',()=>$('#file').click());
+$('#clear').addEventListener('click',()=>{run++;for(const o of out)if(o.u)URL.revokeObjectURL(o.u);out=[];$('#pickTxt').textContent='여기를 눌러 사진 고르기';$('#bar').style.width='0';$('#grid').innerHTML='<div class="empty" style="grid-column:1/-1">아직 고른 사진이 없어요.</div>';say('사진을 고르면 바로 줄이기 시작합니다.');draw()});
+
+document.querySelectorAll('.chip').forEach(b=>b.addEventListener('click',()=>{
+  mode=b.dataset.p;document.querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  $('#myBox').hidden=mode!=='my';if(out.length)work();
+}));
+let tmr;
+for(const id of['w','q'])$('#'+id).addEventListener('input',()=>{
+  $('#wv').textContent=$('#w').value;$('#qv').textContent=$('#q').value;
+  $('#myTxt').textContent='긴 쪽 '+$('#w').value+'픽셀 · 화질 '+$('#q').value+'%';
+  clearTimeout(tmr);if(out.length)tmr=setTimeout(work,400);
+});
+$('#pre').addEventListener('input',draw);
+
+$('#save').addEventListener('click',async()=>{
+  if(!out.some(o=>o.b))return;
+  $('#save').disabled=true;say('ZIP 파일을 만드는 중…');
+  try{
+    const {blob,count,fn}=await makeZip();
+    if(dl){await dl.save({filename:fn,data:blob})}
+    else{
+      const u=URL.createObjectURL(blob),a=document.createElement('a');
+      a.href=u;a.download=fn;document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(u),60000);
+    }
+    say('저장했습니다: '+fn+' ('+kb(blob.size)+', '+count+'장). 「내 파일 → 다운로드」에서 찾으세요.');
+  }catch(e){
+    if(e&&e.code==='declined')say('저장을 취소했습니다.');
+    else say('저장하지 못했습니다. 다시 눌러 주세요.',true);
+  }
+  draw();
+});
+
+$('#share').addEventListener('click',async()=>{
+  if(!out.some(o=>o.b))return;
+  $('#share').disabled=true;say('보낼 ZIP 파일을 만드는 중…');
+  try{
+    const {blob,count,fn}=await makeZip();
+    await navigator.share({files:[new File([blob],fn,{type:'application/zip'})],title:fn});
+    say('보냈습니다: '+fn+' ('+count+'장)');
+  }catch(e){
+    if(e&&e.name==='AbortError')say('보내기를 취소했습니다.');
+    else say('보내지 못했습니다. 「ZIP 파일로 저장」을 써 주세요.',true);
+  }
+  draw();
+});
+
+if(window.claude&&claude.use)claude.use('downloads').then(d=>{dl=d}).catch(()=>{});
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>

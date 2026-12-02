@@ -1,0 +1,16 @@
+{
+  "name": "사진 줄이기·묶기",
+  "short_name": "사진줄이기",
+  "description": "현장 사진 여러 장을 작게 줄여 ZIP 파일 하나로 묶습니다.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f2",
+  "theme_color": "#1f5136",
+  "lang": "ko",
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}
