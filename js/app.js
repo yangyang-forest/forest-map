@@ -1,13 +1,15 @@
 // 산림 도면 앱: 화면·도구·저장
 import { MapView, BASEMAPS } from './map.js';
-import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM } from './geo.js';
-import { writeShapefile, readShapefile } from './shp.js';
+import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
+import { writeShapefile, writeShapes, MARK_FIELDS, readShapefile } from './shp.js';
 import { makeZip, readZip } from './zip.js';
 import { tilesForBoxes, estimateMB, downloadTiles, savedCount, usageMB, clearTiles, askPersist } from './offline.js';
 
 const $ = s => document.querySelector(s);
 const PALETTE = ['#4caf50', '#ffb300', '#29b6f6', '#ef5350', '#ab47bc', '#ff7043', '#26a69a', '#d4e157'];
 const REF_COLORS = ['#ffeb3b', '#00e5ff', '#ff4081', '#ffffff'];
+const MARK_COLORS = ['#ffeb3b', '#ffffff', '#00e5ff', '#ff5252', '#76ff03'];
+const MARK_NAMES = { line: '선', circle: '원', text: '글자' };
 const KEY = 'forestmap.v1', REF_KEY = 'forestmap.refs.v1';
 
 const S = {
@@ -17,6 +19,8 @@ const S = {
   tool: 'select', style: 'free', sel: null, editing: false, vsel: null,
   stroke: null, pts: [], measure: [], hover: null, drag: null,
   undo: [], redo: [], gps: null, gpsWatch: null, follow: false,
+  // 소반 안 그림(선·원·글자)
+  mtype: 'line', mcolor: MARK_COLORS[0], msel: null, mstroke: null, mcircle: null,
 };
 
 // ---------- 저장 ----------
@@ -70,12 +74,26 @@ function redo() {
   afterHist();
 }
 function afterHist() {
-  if (S.sel && !feat(S.sel)) { S.sel = null; S.editing = false; }
+  if (S.sel && !feat(S.sel)) { S.sel = null; S.editing = false; if (S.tool === 'mark') S.tool = 'select'; }
+  if (S.msel && !markOf(S.msel)) S.msel = null;
   S.vsel = null; changed(); renderCtx();
 }
 function changed() { save(); map.redraw(); updTools(); updTitle(); }
 
 const feat = id => S.features.find(f => f.id === id);
+const marksOf = f => f.marks || (f.marks = []);
+const markOf = ms => { const f = ms && feat(ms.f); return f && (f.marks || []).find(m => m.id === ms.m); };
+// 두 점(경위도) 사이 거리(m)
+const distM = (a, b) => { const p = toTM(...a), q = toTM(...b); return Math.hypot(p[0] - q[0], p[1] - q[1]); };
+const lineLen = pts => pts.reduce((s, p, i) => i ? s + distM(pts[i - 1], p) : 0, 0);
+const fmtM = m => m >= 1000 ? (m / 1000).toFixed(2) + 'km' : m.toFixed(1) + 'm';
+// 지도 화면에서 1픽셀이 몇 m인지 (해당 위도 기준)
+const mPerPxAt = lat => 40075016.686 * Math.cos(lat * Math.PI / 180) / (256 * map.scale);
+// 원을 QGIS용 다각형(64각형)으로 바꿈
+function circleRing(c, r, n = 64) {
+  const [x, y] = toTM(...c);
+  return Array.from({ length: n }, (_, i) => fromTM(x + r * Math.cos(i / n * 2 * Math.PI), y + r * Math.sin(i / n * 2 * Math.PI)));
+}
 const areaOf = f => polyAreaHa(f.rings);
 const fmtHa = ha => ha.toFixed(4) + 'ha';
 const labelOf = f => `${f.props.IMBAN || '?'}임반 ${f.props.SOBAN || '?'}소반`;
@@ -111,6 +129,7 @@ function draw(ctx, m) {
     ctx.fillStyle = hexA(f.props.COLOR, 0.38); ctx.fill('evenodd');
     ctx.strokeStyle = f.props.COLOR; ctx.lineWidth = 2; ctx.stroke();
   }
+  drawMarks(ctx, m, P);
   const sf = S.sel && feat(S.sel);
   if (sf) {
     path(sf.rings);
@@ -161,6 +180,96 @@ function draw(ctx, m) {
     ctx.beginPath(); ctx.arc(x, y, Math.max(rpx, 8), 0, 7); ctx.fillStyle = 'rgba(41,121,255,.18)'; ctx.fill();
     ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fillStyle = '#2979ff'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
   }
+}
+
+// 소반 안 그림 그리기
+function drawMarks(ctx, m, P) {
+  const one = (k, sel) => {
+    const lw = sel ? 5 : 3;
+    if (k.type === 'line') {
+      ctx.beginPath(); k.pts.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      if (sel) { ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 9; ctx.stroke(); }
+      ctx.strokeStyle = k.color; ctx.lineWidth = lw; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+    } else if (k.type === 'circle') {
+      const [x, y] = P(k.c), rp = k.r / mPerPxAt(k.c[1]);
+      ctx.beginPath(); ctx.arc(x, y, rp, 0, 7);
+      ctx.fillStyle = hexA(k.color, 0.18); ctx.fill();
+      if (sel) { ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 9; ctx.stroke(); }
+      ctx.strokeStyle = k.color; ctx.lineWidth = lw; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, 2.5, 0, 7); ctx.fillStyle = k.color; ctx.fill();
+    } else if (k.type === 'text') {
+      const [x, y] = P(k.p);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      if (sel) { ctx.font = '700 15px sans-serif'; const w = ctx.measureText(k.text).width; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.setLineDash([4, 3]); ctx.strokeRect(x - w / 2 - 5, y - 12, w + 10, 24); ctx.setLineDash([]); }
+      ctx.font = '700 15px sans-serif'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,.85)'; ctx.strokeText(k.text, x, y);
+      ctx.fillStyle = k.color; ctx.fillText(k.text, x, y);
+    }
+  };
+  for (const f of S.features) for (const k of f.marks || []) one(k, S.msel && S.msel.f === f.id && S.msel.m === k.id);
+  // 그리는 중
+  if (S.mstroke && S.mstroke.length > 1) {
+    ctx.beginPath(); S.mstroke.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.strokeStyle = S.mcolor; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.stroke();
+  }
+  if (S.mcircle) {
+    one({ type: 'circle', c: S.mcircle.c, r: S.mcircle.r, color: S.mcolor }, false);
+    const [x, y] = P(S.mcircle.c);
+    halo(ctx, '반지름 ' + fmtM(S.mcircle.r), x, y - S.mcircle.r / mPerPxAt(S.mcircle.c[1]) - 14, '700 14px sans-serif');
+  }
+}
+// 화면 좌표 p 가까이에 있는 그림 찾기 (선택한 소반의 그림을 먼저)
+function hitMark(p, onlyF) {
+  const order = onlyF ? [onlyF] : [...S.features].sort((a, b) => (b.id === S.sel) - (a.id === S.sel));
+  for (const f of order) {
+    const ms = f.marks || [];
+    for (let i = ms.length - 1; i >= 0; i--) {
+      const k = ms[i];
+      if (k.type === 'line') {
+        const sp = k.pts.map(q => map.project(...q));
+        for (let j = 1; j < sp.length; j++) if (segDist2(p, sp[j - 1], sp[j]) < 16 * 16) return { f: f.id, m: k.id };
+      } else if (k.type === 'circle') {
+        const [x, y] = map.project(...k.c), rp = k.r / mPerPxAt(k.c[1]), d = Math.hypot(p[0] - x, p[1] - y);
+        if (Math.abs(d - rp) < 16 || d < Math.min(rp, 22)) return { f: f.id, m: k.id };
+      } else if (k.type === 'text') {
+        const [x, y] = map.project(...k.p);
+        const ctx = map.ctx; ctx.font = '700 15px sans-serif'; const w = ctx.measureText(k.text).width;
+        if (Math.abs(p[0] - x) < w / 2 + 10 && Math.abs(p[1] - y) < 16) return { f: f.id, m: k.id };
+      }
+    }
+  }
+  return null;
+}
+function markInfo(k) {
+  if (k.type === 'line') return `선 · 길이 ${fmtM(lineLen(k.pts))}`;
+  if (k.type === 'circle') return `원 · 반지름 ${fmtM(k.r)} · 면적 ${Math.round(Math.PI * k.r * k.r).toLocaleString()}㎡`;
+  return `글자 · "${esc(k.text)}"`;
+}
+function addMark(f, k) {
+  pushHist();
+  k.id = S.nextId++; k.color = k.color || S.mcolor;
+  marksOf(f).push(k); S.msel = { f: f.id, m: k.id };
+  changed(); renderCtx();
+}
+function delMark(ms) {
+  const f = feat(ms.f); if (!f) return;
+  pushHist(); f.marks = (f.marks || []).filter(k => k.id !== ms.m); S.msel = null;
+  changed(); renderCtx();
+}
+// 소반 경계 안쪽인지 (제외지 안도 소반 안으로 봄)
+const insideHost = (f, ll) => pointInRing(ll, f.rings[0]);
+function textBox(f, ll, k) {
+  openSheet(`<h2>${k ? '글자 고치기' : '글자 넣기'}</h2><input type="text" id="tIn" maxlength="40" value="${esc(k ? k.text : '')}" placeholder="예: 작업로, 계곡, 집재장">
+    <div class="btns"><button class="btn" id="tNo">취소</button><button class="btn pri" id="tOk">저장</button></div>`);
+  const inp = $('#tIn'); setTimeout(() => inp.focus(), 50);
+  $('#tNo').addEventListener('click', closeSheet);
+  const ok = () => {
+    const t = inp.value.trim(); closeSheet();
+    if (!t) return;
+    if (k) { if (t !== k.text) { pushHist(); k.text = t; changed(); renderCtx(); } }
+    else addMark(f, { type: 'text', p: ll, text: t });
+  };
+  $('#tOk').addEventListener('click', ok);
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
 }
 
 // 가로선 위에서 가장 넓은 내부 구간의 가운데 (구멍·오목한 모양 대비)
@@ -220,6 +329,38 @@ function pointer(phase, p, e) {
     }
     return true;
   }
+  // 소반 안 선·원 그리기
+  if (S.tool === 'mark' && S.mtype !== 'text') {
+    const host = feat(S.sel);
+    if (phase === 'down') {
+      if (S.settings.penOnly && e.pointerType === 'touch') return false;
+      const ll = map.unproject(...p);
+      if (!host || !insideHost(host, ll)) return false; // 소반 밖에서는 지도 이동
+      if (hitMark(p, host)) return false; // 기존 그림 위는 누르면 선택
+      if (S.mtype === 'line') S.mstroke = [p]; else S.mcircle = { c: ll, r: 0 };
+      map.redraw(); return true;
+    }
+    if (!S.mstroke && !S.mcircle) return false;
+    if (phase === 'move') {
+      if (S.mstroke) { const l = S.mstroke.at(-1); if (Math.hypot(p[0] - l[0], p[1] - l[1]) >= 1.5) S.mstroke.push(p); }
+      else S.mcircle.r = distM(S.mcircle.c, map.unproject(...p));
+      map.redraw();
+    } else if (phase === 'up') {
+      if (S.mstroke) {
+        const raw = S.mstroke, sp = simplify(raw, e.pointerType === 'pen' ? 1 : 2); S.mstroke = null;
+        const pts = sp.map(q => map.unproject(...q));
+        if (raw.length < 3) map.redraw(); // 그냥 누른 것은 무시
+        else if (pts.length < 2 || lineLen(pts) < 0.5) { toast('선이 너무 짧습니다. 손가락을 떼지 말고 그어 주세요.'); map.redraw(); }
+        else addMark(host, { type: 'line', pts });
+      } else {
+        const c = S.mcircle; S.mcircle = null;
+        if (c.r === 0) map.redraw();
+        else if (c.r < 0.5) { toast('원 가운데를 누른 채 바깥쪽으로 끌어 크기를 정해 주세요.'); map.redraw(); }
+        else addMark(host, { type: 'circle', c: c.c, r: +c.r.toFixed(2) });
+      }
+    } else { S.mstroke = null; S.mcircle = null; map.redraw(); }
+    return true;
+  }
   // 자유곡선 그리기
   if (isDrawTool() && S.style === 'free') {
     if (phase === 'down') {
@@ -271,7 +412,22 @@ function tap(p) {
     S.pts.push(snap(p)); S.hover = null; map.redraw(); renderCtx(); return;
   }
   if (S.tool === 'measure') { S.measure.push(snap(p)); S.hover = null; map.redraw(); renderCtx(); return; }
+  if (S.tool === 'mark') {
+    const host = feat(S.sel); if (!host) return;
+    const h = hitMark(p, host);
+    if (h) { S.msel = (S.msel && S.msel.m === h.m) ? null : h; map.redraw(); renderCtx(); return; }
+    const ll = map.unproject(...p);
+    if (!insideHost(host, ll)) { toast(`${labelOf(host)} 경계 안쪽에 그려 주세요.`); return; }
+    if (S.mtype === 'text') { textBox(host, ll); return; }
+    if (S.msel) { S.msel = null; map.redraw(); renderCtx(); }
+    return;
+  }
   if (S.tool === 'select') {
+    if (!S.editing) {
+      const h = hitMark(p);
+      if (h) { S.sel = h.f; S.msel = h; map.redraw(); renderCtx(); return; }
+    }
+    S.msel = null;
     const ll = map.unproject(...p);
     let hit = null;
     for (let i = S.features.length - 1; i >= 0; i--) if (pointInPoly(ll, S.features[i].rings)) { hit = S.features[i]; break; }
@@ -355,7 +511,9 @@ function addHole(ring) {
 // ---------- 하단 상황 막대 ----------
 function setTool(t) {
   if (t === 'hole' && !S.features.length) { toast('먼저 소반을 그려 주세요.'); return; }
+  if (t === 'mark' && !(S.sel && feat(S.sel))) { toast('먼저 소반을 눌러 선택해 주세요.'); return; }
   S.tool = t; S.pts = []; S.stroke = null; S.hover = null; S.measure = []; S.drag = null;
+  S.mstroke = null; S.mcircle = null; if (t !== 'mark' && t !== 'select') S.msel = null;
   if (t !== 'select') { S.editing = false; S.vsel = null; }
   if (t === 'hole' && !S.sel && S.features.length === 1) S.sel = S.features[0].id;
   document.querySelectorAll('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
@@ -376,6 +534,22 @@ function renderCtx() {
         <button class="chip" data-a="gpspt">현위치 점</button>
         <button class="chip pri" data-a="done" ${S.pts.length >= 3 ? '' : 'disabled'}>완성</button>`;
     }
+  } else if (S.tool === 'mark' && feat(S.sel)) {
+    const f = feat(S.sel), k = markOf(S.msel), n = (f.marks || []).length;
+    const how = { line: '손가락이나 펜으로 그으세요', circle: '가운데를 누른 채 바깥으로 끌어 크기를 정하세요', text: '글자를 넣을 자리를 누르세요' }[S.mtype];
+    h = `<div class="seg" id="mType">${['line', 'circle', 'text'].map(t => `<button data-mt="${t}" class="${S.mtype === t ? 'on' : ''}">${MARK_NAMES[t]}</button>`).join('')}</div>
+      <button class="chip" data-a="mcol" aria-label="색 바꾸기"><span style="display:inline-block;width:14px;height:14px;border-radius:50%;vertical-align:-2px;background:${S.mcolor};border:1px solid #000"></span> 색</button>
+      <div class="msg">${k ? `<b>${markInfo(k)}</b>` : `<b>${esc(labelOf(f))}</b> 안에 ${how}.${n ? ' 그린 것을 누르면 선택됩니다.' : ''}`}</div>
+      ${k && k.type === 'text' ? '<button class="chip" data-a="medit">글자 고치기</button>' : ''}
+      ${k ? '<button class="chip warn" data-a="mdel">선택한 것 삭제</button>' : ''}
+      ${!k && n ? `<button class="chip warn" data-a="mall">모두 지우기 (${n})</button>` : ''}
+      <button class="chip pri" data-a="mdone">끝</button>`;
+  } else if (S.tool === 'select' && markOf(S.msel)) {
+    const k = markOf(S.msel), f = feat(S.msel.f);
+    h = `<div class="msg"><b>${esc(labelOf(f))}</b> · ${markInfo(k)}</div>
+      ${k.type === 'text' ? '<button class="chip" data-a="medit">글자 고치기</button>' : ''}
+      <button class="chip warn" data-a="mdel">삭제</button>
+      <button class="chip" data-a="mclose">닫기</button>`;
   } else if (S.tool === 'measure') {
     h = `<div class="msg">${measureText()}</div>
       <button class="chip" data-a="mpop" ${S.measure.length ? '' : 'disabled'}>점 취소</button>
@@ -393,6 +567,7 @@ function renderCtx() {
       h = `<div class="msg"><b>${esc(labelOf(f))}</b> · ${fmtHa(areaOf(f))}${holes ? ` · 제외지 ${holes}곳` : ''}</div>
         <button class="chip" data-a="props">속성</button>
         <button class="chip" data-a="edit">꼭짓점 편집</button>
+        <button class="chip" data-a="mark">선·원·글자</button>
         <button class="chip" data-a="hole">제외지 추가</button>
         <button class="chip warn" data-a="del">삭제</button>`;
     }
@@ -414,6 +589,7 @@ function measureText() {
 $('#ctx').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.style) { S.style = b.dataset.style; S.pts = []; S.hover = null; map.redraw(); renderCtx(); return; }
+  if (b.dataset.mt) { S.mtype = b.dataset.mt; S.msel = null; map.redraw(); renderCtx(); return; }
   const f = S.sel && feat(S.sel);
   switch (b.dataset.a) {
     case 'pop': S.pts.pop(); break;
@@ -427,6 +603,20 @@ $('#ctx').addEventListener('click', e => {
     case 'edit': S.editing = true; S.vsel = null; toast('꼭짓점 편집 중입니다.'); break;
     case 'edone': S.editing = false; S.vsel = null; break;
     case 'hole': setTool('hole'); return;
+    case 'mark': S.msel = null; setTool('mark'); return;
+    case 'mdone': S.msel = null; setTool('select'); return;
+    case 'mclose': S.msel = null; break;
+    case 'mcol': {
+      S.mcolor = MARK_COLORS[(MARK_COLORS.indexOf(S.mcolor) + 1) % MARK_COLORS.length];
+      const k = markOf(S.msel); if (k && k.color !== S.mcolor) { pushHist(); k.color = S.mcolor; changed(); }
+      break;
+    }
+    case 'mdel': if (S.msel) delMark(S.msel); return;
+    case 'medit': { const k = markOf(S.msel); if (k) textBox(feat(S.msel.f), null, k); return; }
+    case 'mall':
+      confirmBox(`${labelOf(f)} 안의 선·원·글자 ${(f.marks || []).length}개를 모두 지울까요?`, '모두 지우기', () => {
+        pushHist(); f.marks = []; S.msel = null; changed(); renderCtx();
+      }); return;
     case 'del':
       confirmBox(`${labelOf(f)}을(를) 삭제할까요?`, '삭제', () => {
         pushHist(); S.features = S.features.filter(x => x !== f); S.sel = null; changed(); renderCtx();
@@ -536,6 +726,7 @@ function openHelp() {
   openSheet(`<h2>사용 방법</h2><div class="help">
     <p><b>소반 그리기</b> — 자유곡선은 손가락이나 펜으로 경계를 한 번에 둘러 그립니다. 점 찍기는 꼭짓점을 차례로 누르고, 첫 점을 다시 누르면 완성됩니다. 다른 소반의 꼭짓점 가까이 누르면 그 점에 붙습니다.</p>
     <p><b>제외지</b> — 소반을 선택한 뒤 제외지 경계를 소반 안쪽에 그리면 구멍이 뚫리고 면적에서 빠집니다.</p>
+    <p><b>선·원·글자</b> — 소반을 누르고 "선·원·글자"를 누르세요. 선은 그으면 되고, 원은 가운데를 누른 채 바깥으로 끌어 크기를 정하고, 글자는 넣을 자리를 누릅니다. 그린 것을 누르면 선택되어 삭제하거나 색을 바꿀 수 있습니다. SHP로 내보내면 선·원·글자가 레이어로 따로 저장됩니다.</p>
     <p><b>수정</b> — 선택·이동에서 소반을 누르고 꼭짓점 편집을 누르세요. 점을 끌어 옮기고, 점을 눌러 삭제합니다.</p>
     <p><b>지도 이동</b> — 그리는 중에는 두 손가락으로 움직이고 확대합니다. 메뉴의 펜 전용 그리기를 켜면 손가락 한 개로도 움직입니다.</p>
     <p><b>QGIS로 보내기</b> — 메뉴의 SHP 내보내기로 zip을 저장하거나 SHP 보내기로 PC에 전달합니다. QGIS에서 zip을 그대로 끌어다 놓으면 EPSG:5186으로 열립니다.</p>
@@ -555,7 +746,23 @@ async function exportShp(share) {
   if (!S.features.length) { toast('내보낼 소반이 없습니다.'); return; }
   const base = fileBase();
   const out = writeShapefile(S.features.map(f => ({ rings: f.rings, props: { ...f.props, AREA_HA: +areaOf(f).toFixed(4) } })), 5186);
-  const zip = makeZip(['shp', 'shx', 'dbf', 'prj', 'cpg'].map(k => ({ name: `${base}.${k}`, data: out[k] })));
+  const KS = ['shp', 'shx', 'dbf', 'prj', 'cpg'];
+  const entries = KS.map(k => ({ name: `${base}.${k}`, data: out[k] }));
+  // 소반 안 그림은 종류별로 따로 저장 (QGIS에서 레이어 3개로 열림)
+  const all = S.features.flatMap(f => (f.marks || []).map(k => ({ f, k })));
+  const row = ({ f, k }) => ({ IMBAN: f.props.IMBAN, SOBAN: f.props.SOBAN, KIND: MARK_NAMES[k.type], TEXT: k.text || '', COLOR: k.color,
+    LEN_M: k.type === 'line' ? +lineLen(k.pts).toFixed(1) : '', RAD_M: k.type === 'circle' ? k.r : '' });
+  const layers = [
+    ['선', 3, all.filter(x => x.k.type === 'line'), x => [x.k.pts]],
+    ['원', 5, all.filter(x => x.k.type === 'circle'), x => [circleRing(x.k.c, x.k.r)]],
+    ['글자', 1, all.filter(x => x.k.type === 'text'), x => x.k.p],
+  ];
+  for (const [nm, type, list, geom] of layers) {
+    if (!list.length) continue;
+    const o = writeShapes(type, list.map(geom), list.map(row), MARK_FIELDS, 5186);
+    KS.forEach(k => entries.push({ name: `${base}_${nm}.${k}`, data: o[k] }));
+  }
+  const zip = makeZip(entries);
   const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
   // 일부 브라우저가 한글 다운로드 이름을 무시하므로 zip 이름은 영문, 안의 SHP는 도면 이름 사용
   const file = new File([zip], `forestmap_${base.slice(-8)}_${hm}.zip`, { type: 'application/zip' });
@@ -605,7 +812,8 @@ const pick = (p, keys) => { for (const k of keys) if (p[k] !== undefined && p[k]
 function placeLayer(L) {
   return new Promise(resolve => {
     const polys = L.features.filter(f => f.type === 'polygon');
-    const hasKeys = polys.length && polys.some(f => pick(f.props, ['IMBAN', '임반', 'SOBAN', '소반']));
+    const isMark = /_(선|원|글자)$/.test(L.name); // 이 앱에서 내보낸 선·원·글자는 참고 레이어로
+    const hasKeys = !isMark && polys.length && polys.some(f => pick(f.props, ['IMBAN', '임반', 'SOBAN', '소반']));
     const asRef = () => {
       S.refs.push({ name: L.name, color: REF_COLORS[S.refs.length % REF_COLORS.length], visible: true, features: L.features });
       saveRefs(); fitTo(L.features); map.redraw(); toast(`${L.name} 레이어를 불러왔습니다 (${L.features.length}개).`); resolve();
