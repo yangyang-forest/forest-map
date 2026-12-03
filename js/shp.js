@@ -9,6 +9,19 @@ export const FIELDS = [
   { name: 'AREA_HA', type: 'N', len: 12, dec: 4 },
 ];
 
+const FIELDS_DEFAULT = FIELDS;
+
+// 소반 안 그림(선·원·글자)용 속성
+export const MARK_FIELDS = [
+  { name: 'IMBAN', type: 'C', len: 10 },
+  { name: 'SOBAN', type: 'C', len: 10 },
+  { name: 'KIND', type: 'C', len: 12 },
+  { name: 'TEXT', type: 'C', len: 100 },
+  { name: 'COLOR', type: 'C', len: 9 },
+  { name: 'LEN_M', type: 'N', len: 12, dec: 1 },
+  { name: 'RAD_M', type: 'N', len: 12, dec: 1 },
+];
+
 export function prjWkt(code) {
   if (code === 4326) return 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
   const p = CRS[code];
@@ -62,10 +75,51 @@ export function writeShapefile(features, code = 5186) {
   };
 }
 
-function header(u8, len, bbox) {
+// 선(3)·점(1)·면(5) 공용 쓰기. geoms: 선=[[ [lon,lat]... ]], 점=[lon,lat], 면=[링...]
+export function writeShapes(type, geoms, rows, fields, code = 5186) {
+  const T = ([lon, lat]) => toTM(lon, lat, code);
+  const bbox = [Infinity, Infinity, -Infinity, -Infinity];
+  const grow = b => { bbox[0] = Math.min(bbox[0], b[0]); bbox[1] = Math.min(bbox[1], b[1]); bbox[2] = Math.max(bbox[2], b[2]); bbox[3] = Math.max(bbox[3], b[3]); };
+  const contents = geoms.map(g => {
+    if (type === 1) {
+      const [x, y] = T(g); grow([x, y, x, y]);
+      const dv = new DataView(new ArrayBuffer(20));
+      dv.setInt32(0, 1, true); dv.setFloat64(4, x, true); dv.setFloat64(12, y, true);
+      return new Uint8Array(dv.buffer);
+    }
+    const parts = g.map((r, i) => {
+      let xy = r.map(T);
+      if (type === 5) { xy = ensureOrientation(xy, i === 0); xy.push(xy[0].slice()); }
+      return xy;
+    });
+    const pts = parts.flat(), b = bboxOf(pts); grow(b);
+    const dv = new DataView(new ArrayBuffer(44 + 4 * parts.length + 16 * pts.length));
+    dv.setInt32(0, type, true);
+    b.forEach((v, i) => dv.setFloat64(4 + i * 8, v, true));
+    dv.setInt32(36, parts.length, true); dv.setInt32(40, pts.length, true);
+    let o = 44, idx = 0;
+    for (const r of parts) { dv.setInt32(o, idx, true); o += 4; idx += r.length; }
+    for (const [x, y] of pts) { dv.setFloat64(o, x, true); dv.setFloat64(o + 8, y, true); o += 16; }
+    return new Uint8Array(dv.buffer);
+  });
+  if (!geoms.length) bbox.fill(0);
+  const shpLen = 100 + contents.reduce((s, c) => s + 8 + c.length, 0);
+  const shp = new Uint8Array(shpLen), shx = new Uint8Array(100 + 8 * contents.length);
+  header(shp, shpLen, bbox, type); header(shx, shx.length, bbox, type);
+  const sdv = new DataView(shp.buffer), xdv = new DataView(shx.buffer);
+  let o = 100;
+  contents.forEach((c, i) => {
+    xdv.setInt32(100 + i * 8, o / 2); xdv.setInt32(104 + i * 8, c.length / 2);
+    sdv.setInt32(o, i + 1); sdv.setInt32(o + 4, c.length / 2);
+    shp.set(c, o + 8); o += 8 + c.length;
+  });
+  return { shp, shx, dbf: writeDbf(rows, fields), prj: new TextEncoder().encode(prjWkt(code)), cpg: new TextEncoder().encode('UTF-8') };
+}
+
+function header(u8, len, bbox, type = 5) {
   const dv = new DataView(u8.buffer);
   dv.setInt32(0, 9994); dv.setInt32(24, len / 2);
-  dv.setInt32(28, 1000, true); dv.setInt32(32, 5, true);
+  dv.setInt32(28, 1000, true); dv.setInt32(32, type, true);
   bbox.forEach((v, i) => dv.setFloat64(36 + i * 8, v, true));
 }
 
@@ -88,7 +142,7 @@ function fitBytes(str, n) {
   return enc.encode(s);
 }
 
-function writeDbf(rows) {
+function writeDbf(rows, FIELDS = FIELDS_DEFAULT) {
   const recLen = 1 + FIELDS.reduce((s, f) => s + f.len, 0);
   const hdrLen = 32 + 32 * FIELDS.length + 1;
   const u8 = new Uint8Array(hdrLen + recLen * rows.length + 1);
