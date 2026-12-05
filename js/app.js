@@ -1,3 +1,4 @@
+// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / ⓒ 2026 산림청 양양국유림관리소 류진
 // 산림 도면 앱: 화면·도구·저장
 import { MapView, BASEMAPS } from './map.js';
 import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
@@ -699,7 +700,8 @@ function openMenu() {
     ${mi('edit', 'area', '지도에 면적 표시', '', S.settings.showArea)}
     ${mi('new', 'new', '새 도면 시작', '현재 도면을 지움')}
     ${mi('help', 'help', '사용 방법')}
-  </div>`);
+  </div>
+  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · ⓒ 2026 산림청 양양국유림관리소 류진</p>`);
   sheet.querySelector('.menu').addEventListener('click', e => {
     const b = e.target.closest('button[data-m]'); if (!b) return;
     const a = b.dataset.m;
