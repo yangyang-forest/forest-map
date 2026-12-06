@@ -1,4 +1,4 @@
-// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / ⓒ 2026 산림청 양양국유림관리소 류진
+// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / 고친 날짜: 2026. 12. 6. / ⓒ 2026 산림청 양양국유림관리소 류진
 // 산림 도면 앱: 화면·도구·저장
 import { MapView, BASEMAPS } from './map.js';
 import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
@@ -8,7 +8,12 @@ import { tilesForBoxes, estimateMB, downloadTiles, savedCount, usageMB, clearTil
 
 const $ = s => document.querySelector(s);
 const PALETTE = ['#4caf50', '#ffb300', '#29b6f6', '#ef5350', '#ab47bc', '#ff7043', '#26a69a', '#d4e157'];
-const REF_COLORS = ['#ffeb3b', '#00e5ff', '#ff4081', '#ffffff'];
+const REF_COLORS = ['#ffeb3b', '#00e5ff', '#ff4081', '#b388ff'];
+// 참고 레이어 색 고르기 (레이어 관리에서 색 점을 누르면 차례로 바뀜)
+const REF_CHOICES = ['#ff1744', '#ffeb3b', '#00e5ff', '#ff4081', '#76ff03', '#b388ff', '#ff9100', '#ffffff'];
+// 임도는 빨간 선으로 (흰색은 경영계획구 경계와 헷갈림)
+const ROAD_COLOR = '#ff1744';
+const isRoad = name => /임도|林道|road/i.test(name || '');
 const MARK_COLORS = ['#ffeb3b', '#ffffff', '#00e5ff', '#ff5252', '#76ff03'];
 const MARK_NAMES = { line: '선', circle: '원', text: '글자' };
 const KEY = 'forestmap.v1', REF_KEY = 'forestmap.refs.v1';
@@ -53,7 +58,13 @@ function load() {
   } catch { /* 무시 */ }
   return null;
 }
-function loadRefs() { try { S.refs = JSON.parse(localStorage.getItem(REF_KEY) || '[]'); } catch { S.refs = []; } }
+function loadRefs() {
+  try { S.refs = JSON.parse(localStorage.getItem(REF_KEY) || '[]'); } catch { S.refs = []; }
+  // 예전에 흰색으로 불러온 임도 레이어는 빨간색으로 바꿈 (직접 고른 색은 그대로)
+  let fixed = false;
+  for (const L of S.refs) if (isRoad(L.name) && !L.userColor && L.color !== ROAD_COLOR) { L.color = ROAD_COLOR; fixed = true; }
+  if (fixed) saveRefs();
+}
 
 // ---------- 이력 ----------
 function pushHist() {
@@ -116,12 +127,17 @@ function draw(ctx, m) {
   // 참고 레이어
   for (const L of S.refs) {
     if (!L.visible) continue;
-    ctx.strokeStyle = L.color; ctx.fillStyle = L.color; ctx.lineWidth = 1.6;
-    for (const f of L.features) {
-      if (f.type === 'polygon') { path(f.rings); ctx.stroke(); }
-      else if (f.type === 'line') {
-        for (const part of f.parts) { ctx.beginPath(); part.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); }
-      } else { const [x, y] = P(f.point); ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill(); }
+    const road = isRoad(L.name), lw = road ? (m.zoom >= 15 ? 3.2 : 2.2) : 1.6;
+    // 임도: 어두운 테두리를 먼저 그려 위성사진 위에서도 잘 보이게
+    const passes = road ? [['rgba(0,0,0,.55)', lw + 2.4], [L.color, lw]] : [[L.color, lw]];
+    for (const [col, w] of passes) {
+      ctx.strokeStyle = col; ctx.fillStyle = L.color; ctx.lineWidth = w;
+      for (const f of L.features) {
+        if (f.type === 'polygon') { path(f.rings); ctx.stroke(); }
+        else if (f.type === 'line') {
+          for (const part of f.parts) { ctx.beginPath(); part.forEach((p, i) => { const [x, y] = P(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); }
+        } else if (col === L.color) { const [x, y] = P(f.point); ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill(); }
+      }
     }
   }
   // 소반
@@ -135,6 +151,13 @@ function draw(ctx, m) {
   if (sf) {
     path(sf.rings);
     ctx.setLineDash([8, 5]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
+  }
+  // 검색으로 찾은 소반 강조
+  if (S.found) {
+    path(S.found.rings);
+    ctx.fillStyle = 'rgba(0,229,255,.18)'; ctx.fill('evenodd');
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 6; ctx.stroke();
+    ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 3.5; ctx.stroke();
   }
   // 라벨
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -700,8 +723,9 @@ function openMenu() {
     ${mi('edit', 'area', '지도에 면적 표시', '', S.settings.showArea)}
     ${mi('new', 'new', '새 도면 시작', '현재 도면을 지움')}
     ${mi('help', 'help', '사용 방법')}
+    ${mi('info', 'info', '앱 정보·저작권', '만든이 산림청 양양국유림관리소 류진')}
   </div>
-  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · ⓒ 2026 산림청 양양국유림관리소 류진</p>`);
+  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 6.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
   sheet.querySelector('.menu').addEventListener('click', e => {
     const b = e.target.closest('button[data-m]'); if (!b) return;
     const a = b.dataset.m;
@@ -711,7 +735,7 @@ function openMenu() {
       save(); map.redraw(); renderCtx(); return;
     }
     closeSheet();
-    ({ export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp })[a]();
+    ({ export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
   });
 }
 $('#menuBtn').addEventListener('click', openMenu);
@@ -724,8 +748,22 @@ function newDrawing() {
   });
 }
 
+function openInfo() {
+  openSheet(`<h2>앱 정보·저작권</h2><div class="info">
+    <p><b>앱 이름</b> 산림 도면</p>
+    <p><b>만든이</b> 산림청 양양국유림관리소 류진</p>
+    <p><b>만든 날짜</b> 2026. 12. 1.</p>
+    <p><b>고친 날짜</b> 2026. 12. 6. (임소반 검색, 임도 빨간 선)</p>
+    <p>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>
+    <p style="color:#56665b;font-size:13px">이 앱의 저작권은 만든이에게 있습니다. 만든이의 허락 없이 복사·배포·고쳐 쓰기를 할 수 없습니다.</p>
+  </div><div class="btns"><button class="btn pri" id="iOk">확인</button></div>`);
+  $('#iOk').addEventListener('click', closeSheet);
+}
+
 function openHelp() {
   openSheet(`<h2>사용 방법</h2><div class="help">
+    <p><b>임소반 검색</b> — 화면 맨 위 검색칸에 번호를 넣고 찾기를 누르세요. 「41-6」은 41임반 6소반, 「41」만 넣으면 41임반 전체를 찾습니다. 「현북 194-1 2」처럼 경영계획구 이름을 앞에 붙이면 그 구역에서만 찾습니다. 같은 번호가 여러 곳이면 목록에서 고릅니다.</p>
+    <p><b>임도</b> — 이름에 「임도」가 들어간 SHP를 불러오면 빨간 선으로 보입니다. 레이어 관리에서 색 점을 누르면 다른 색으로 바꿀 수 있습니다.</p>
     <p><b>소반 그리기</b> — 자유곡선은 손가락이나 펜으로 경계를 한 번에 둘러 그립니다. 점 찍기는 꼭짓점을 차례로 누르고, 첫 점을 다시 누르면 완성됩니다. 다른 소반의 꼭짓점 가까이 누르면 그 점에 붙습니다.</p>
     <p><b>제외지</b> — 소반을 선택한 뒤 제외지 경계를 소반 안쪽에 그리면 구멍이 뚫리고 면적에서 빠집니다.</p>
     <p><b>선·원·글자</b> — 소반을 누르고 "선·원·글자"를 누르세요. 선은 그으면 되고, 원은 가운데를 누른 채 바깥으로 끌어 크기를 정하고, 글자는 넣을 자리를 누릅니다. 그린 것을 누르면 선택되어 삭제하거나 색을 바꿀 수 있습니다. SHP로 내보내면 선·원·글자가 레이어로 따로 저장됩니다.</p>
@@ -817,7 +855,7 @@ function placeLayer(L) {
     const isMark = /_(선|원|글자)$/.test(L.name); // 이 앱에서 내보낸 선·원·글자는 참고 레이어로
     const hasKeys = !isMark && polys.length && polys.some(f => pick(f.props, ['IMBAN', '임반', 'SOBAN', '소반']));
     const asRef = () => {
-      S.refs.push({ name: L.name, color: REF_COLORS[S.refs.length % REF_COLORS.length], visible: true, features: L.features });
+      S.refs.push({ name: L.name, color: isRoad(L.name) ? ROAD_COLOR : REF_COLORS[S.refs.length % REF_COLORS.length], visible: true, features: L.features });
       saveRefs(); fitTo(L.features); map.redraw(); toast(`${L.name} 레이어를 불러왔습니다 (${L.features.length}개).`); resolve();
     };
     const asEdit = () => {
@@ -853,7 +891,7 @@ function fitTo(feats) { const b = boundsOf(feats); if (b) map.fitBounds(b); }
 function openLayers() {
   const list = S.refs.length ? S.refs.map((L, i) => `<div class="lyr">
       <input type="checkbox" data-v="${i}" ${L.visible ? 'checked' : ''} aria-label="보이기">
-      <span class="dot" style="background:${esc(L.color)}"></span>
+      <button class="dot" data-c="${i}" style="background:${esc(L.color)}" aria-label="색 바꾸기"></button>
       <span class="nm">${esc(L.name)} <small>(${L.features.length})</small></span>
       <button class="sm" data-g="${i}">이동</button><button class="sm" data-d="${i}">삭제</button></div>`).join('')
     : '<p class="empty">불러온 레이어가 없습니다. 메뉴의 SHP 불러오기로 추가하세요.</p>';
@@ -864,7 +902,7 @@ function openLayers() {
       <span class="nm">${esc(L.name)} <small>(${L.features.length})</small></span>
       <button class="sm" data-bg="${i}">이동</button></div>`).join('') : '<p class="empty">아직 넣지 않았습니다. 「경영계획구경계.json」 파일을 휴대폰에 받은 뒤 아래 버튼으로 넣어 주세요.</p>';
   const bbtn = `<div style="margin-top:8px"><button class="sm" id="bAdd">${S.base.length ? '경계 파일 바꾸기' : '경계 파일 넣기'}</button>${S.base.length ? ' <button class="sm" id="bDel">경계 지우기</button>' : ''}</div>`;
-  openSheet(`<h2>레이어</h2><label>배경지도</label><div>${bm}</div><label>관할 경영계획구 경계</label>${blist}${bbtn}<label>불러온 레이어</label>${list}
+  openSheet(`<h2>레이어</h2><label>배경지도</label><div>${bm}</div><label>관할 경영계획구 경계</label>${blist}${bbtn}<label>불러온 레이어${S.refs.length ? ' · 색 점을 누르면 색이 바뀝니다' : ''}</label>${list}
     <div class="btns"><button class="btn pri" id="lOk">닫기</button></div>`);
   sheet.addEventListener('click', layerClick);
   onClose = () => sheet.removeEventListener('click', layerClick);
@@ -877,6 +915,11 @@ function layerClick(e) {
   else if (t.id === 'bAdd') { closeSheet(); $('#baseIn').click(); }
   else if (t.id === 'bDel') { closeSheet(); confirmBox('경영계획구 경계를 앱에서 지울까요? 다시 넣을 수 있습니다.', '지우기', removeBase); }
   else if (t.dataset.v !== undefined) { S.refs[+t.dataset.v].visible = t.checked; saveRefs(); map.redraw(); }
+  else if (t.dataset.c !== undefined) {
+    const L = S.refs[+t.dataset.c], k = REF_CHOICES.indexOf(L.color);
+    L.color = REF_CHOICES[(k + 1) % REF_CHOICES.length]; L.userColor = true;
+    t.style.background = L.color; saveRefs(); map.redraw();
+  }
   else if (t.dataset.g !== undefined) { fitTo(S.refs[+t.dataset.g].features); closeSheet(); }
   else if (t.dataset.d !== undefined) { S.refs.splice(+t.dataset.d, 1); saveRefs(); map.redraw(); closeSheet(); openLayers(); }
   else if (t.dataset.b) { setBasemap(t.dataset.b); closeSheet(); openLayers(); }
@@ -1023,6 +1066,72 @@ function shortAddr(j) {
   const a = j.split(',').map(x => x.trim()).filter(Boolean);
   return a.length > 1 ? `${a[0]} 외 ${a.length - 1}필지` : (a[0] || '');
 }
+
+// ---------- 임소반 검색 ----------
+const normNo = x => String(x ?? '').trim().replace(/\s+/g, '').replace(/^0+(?=\d)/, '').replace(/-0+(?=\d)/g, '-');
+// 검색어를 (임반, 소반) 후보로 바꿈. 임반·소반 모두 「194-1」처럼 가지번호가 있을 수 있음
+function searchKeys(q) {
+  let t = q.replace(/임\s*반/g, ' ').replace(/소\s*반/g, ' ').replace(/[\/,·]/g, ' ').replace(/[^\d\-\s]/g, ' ').trim();
+  const tok = t.split(/\s+/).filter(Boolean).map(normNo).filter(x => /\d/.test(x));
+  if (!tok.length) return [];
+  if (tok.length >= 2) return [[tok[0], tok[1]]];
+  const p = tok[0].split('-').filter(Boolean);
+  if (p.length === 1) return [[p[0], null]];
+  if (p.length === 2) return [[p[0], p[1]], [p.join('-'), null]];
+  if (p.length === 3) return [[p[0], p[1] + '-' + p[2]], [p[0] + '-' + p[1], p[2]]];
+  return [[p[0] + '-' + p[1], p.slice(2).join('-')]];
+}
+function doSearch(q) {
+  q = (q || '').trim();
+  if (!q) { toast('찾을 임소반 번호를 넣어 주세요.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
+  const keys = searchKeys(q);
+  if (!keys.length) { toast('번호를 알아보지 못했습니다.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
+  const wpOnly = (S.base.find(L => q.includes(L.key)) || {}).key || null;
+  const groups = new Map(); // 같은 임소반(여러 조각)은 하나로 묶음
+  const add = (gk, label, sub, f, rings) => {
+    let g = groups.get(gk);
+    if (!g) groups.set(gk, g = { label, sub, feats: [], rings: [] });
+    g.feats.push(f); g.rings.push(...rings);
+  };
+  for (const [ki, ks] of keys) {
+    for (const L of S.base) {
+      if (wpOnly && L.key !== wpOnly) continue;
+      for (const f of L.features) {
+        if (normNo(f.props.i) !== ki || (ks && normNo(f.props.s) !== ks)) continue;
+        const gk = ks ? `b|${L.key}|${f.props.i}|${f.props.s}` : `b|${L.key}|${f.props.i}`;
+        add(gk, ks ? `${L.key} ${f.props.i}임반 ${f.props.s}소반` : `${L.key} ${f.props.i}임반 (전체)`, ks ? baseInfo(f).split('\n').slice(1).join(' ') : '', f, f.rings);
+      }
+    }
+    if (!wpOnly) for (const f of S.features) {
+      if (normNo(f.props.IMBAN) !== ki || (ks && normNo(f.props.SOBAN) !== ks)) continue;
+      const gk = ks ? `d|${f.props.IMBAN}|${f.props.SOBAN}` : `d|${f.props.IMBAN}`;
+      add(gk, ks ? `내 도면 ${labelOf(f)}` : `내 도면 ${f.props.IMBAN}임반 (전체)`, '', f, f.rings);
+    }
+    if (groups.size) break; // 앞 후보에서 찾으면 그것만 보여 줌
+  }
+  const list = [...groups.values()];
+  if (!list.length) {
+    S.found = null; map.redraw();
+    toast(S.base.length ? `「${q}」에 맞는 임소반이 없습니다.` : `「${q}」를 찾지 못했습니다.\n레이어 → 경계 파일 넣기로 경영계획구 경계를 먼저 넣어 주세요.`);
+    return;
+  }
+  if (list.length === 1) { showFound(list[0]); return; }
+  openSheet(`<h2>찾은 곳 ${list.length}군데</h2><div class="hits">${list.slice(0, 60).map((g, i) => `<button data-h="${i}">${esc(g.label)}${g.sub ? `<small>${esc(g.sub)}</small>` : ''}</button>`).join('')}</div>
+    <div class="btns"><button class="btn" id="hNo">닫기</button></div>`);
+  sheet.querySelector('.hits').addEventListener('click', e => { const b = e.target.closest('button[data-h]'); if (b) { closeSheet(); showFound(list[+b.dataset.h]); } });
+  $('#hNo').addEventListener('click', closeSheet);
+}
+let foundTimer = null;
+function showFound(g) {
+  S.found = { rings: g.rings };
+  const b = boundsOf([{ rings: g.rings }]);
+  if (b) { map.fitBounds(b, 60); if (map.zoom > 17.5) { map.zoom = 17.5; map.changed(); } }
+  const f = g.feats[0];
+  toast(f.props.wp && g.feats.every(x => x.props.s === f.props.s) ? baseInfo(f) : g.label);
+  clearTimeout(foundTimer); foundTimer = setTimeout(() => { S.found = null; map.redraw(); }, 15000);
+  map.redraw();
+}
+$('#srch').addEventListener('submit', e => { e.preventDefault(); $('#sIn').blur(); doSearch($('#sIn').value); });
 
 // ---------- 인터넷 연결 표시 ----------
 function updNet() {
