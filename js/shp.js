@@ -185,8 +185,8 @@ export function detectCrs(prjText, sampleX) {
       lon0: num('central_meridian') ?? num('longitude_of_center'), lat0: num('latitude_of_origin') ?? 0,
       k0: num('scale_factor') ?? 1, fe: num('false_easting') ?? 0, fn: num('false_northing') ?? 0,
     };
-    if (/bessel/i.test(t)) return { error: '구 좌표계(Bessel)는 지원하지 않습니다. QGIS에서 EPSG:5186으로 다시 저장해 주세요.' };
-    if (!/transverse_mercator/i.test(t)) return { error: '지원하지 않는 투영법입니다. QGIS에서 EPSG:5186으로 다시 저장해 주세요.' };
+    if (/bessel/i.test(t)) return { error: '구 좌표계(Bessel)는 지원하지 않습니다. QGIS에서 EPSG:5179로 다시 저장해 주세요.' };
+    if (!/transverse_mercator/i.test(t)) return { error: '지원하지 않는 투영법입니다. QGIS에서 EPSG:5179로 다시 저장해 주세요.' };
     for (const [code, c] of Object.entries(CRS)) {
       if (c.lon0 === p.lon0 && c.lat0 === p.lat0 && Math.abs(c.k0 - p.k0) < 1e-9 && c.fe === p.fe && c.fn === p.fn) return +code;
     }

@@ -4,6 +4,7 @@ import { MapView, BASEMAPS } from './map.js';
 import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
 import { writeShapefile, writeShapes, MARK_FIELDS, readShapefile } from './shp.js';
 import { makeZip, readZip } from './zip.js';
+import { loadPhoto, extractRegion, shapeToLocal, autoFit, place, normRot } from './photo.js';
 import { tilesForBoxes, estimateMB, downloadTiles, savedCount, usageMB, clearTiles, askPersist } from './offline.js';
 
 const $ = s => document.querySelector(s);
@@ -159,6 +160,7 @@ function draw(ctx, m) {
     ctx.strokeStyle = '#000'; ctx.lineWidth = 6; ctx.stroke();
     ctx.strokeStyle = '#00e5ff'; ctx.lineWidth = 3.5; ctx.stroke();
   }
+  if (S.place) drawPlace(ctx, m, path);
   // 라벨
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const f of S.features) {
@@ -334,6 +336,20 @@ function pointer(phase, p, e) {
     if ((isDrawTool() && S.style === 'point' && S.pts.length) || (S.tool === 'measure' && S.measure.length)) { S.hover = p; map.redraw(); }
     return false;
   }
+  // 사진 도면 옮기기
+  if (S.place) {
+    const P = S.place;
+    if (phase === 'down') {
+      if (!pointInPoly(map.unproject(...p), placeLL())) return false; // 바깥은 지도 이동
+      P.drag = toTM(...map.unproject(...p), 5186); return true;
+    }
+    if (!P.drag) return false;
+    if (phase === 'move') {
+      const t = toTM(...map.unproject(...p), 5186);
+      P.X += t[0] - P.drag[0]; P.Y += t[1] - P.drag[1]; P.drag = t; P.inside = null; map.redraw();
+    } else { P.drag = null; renderCtx(); }
+    return true;
+  }
   // 꼭짓점 끌기
   if (S.tool === 'select' && S.editing) {
     if (phase === 'down') {
@@ -428,6 +444,7 @@ function snap(p) {
 }
 
 function tap(p) {
+  if (S.place) return;
   if (isDrawTool() && S.style === 'point') {
     if (S.pts.length >= 3) {
       const f0 = map.project(...S.pts[0]);
@@ -534,6 +551,7 @@ function addHole(ring) {
 
 // ---------- 하단 상황 막대 ----------
 function setTool(t) {
+  if (S.place) { toast('먼저 사진 도면을 확정하거나 취소해 주세요.'); return; }
   if (t === 'hole' && !S.features.length) { toast('먼저 소반을 그려 주세요.'); return; }
   if (t === 'mark' && !(S.sel && feat(S.sel))) { toast('먼저 소반을 눌러 선택해 주세요.'); return; }
   S.tool = t; S.pts = []; S.stroke = null; S.hover = null; S.measure = []; S.drag = null;
@@ -546,6 +564,7 @@ function setTool(t) {
 
 function renderCtx() {
   const c = $('#ctx'); let h = '';
+  if (S.place) { c.innerHTML = placeCtx(); c.classList.add('show'); return; }
   const styleSeg = `<div class="seg"><button data-style="free" class="${S.style === 'free' ? 'on' : ''}">자유곡선</button><button data-style="point" class="${S.style === 'point' ? 'on' : ''}">점 찍기</button></div>`;
   if (isDrawTool()) {
     const what = S.tool === 'hole' ? '제외지' : '소반';
@@ -614,6 +633,7 @@ $('#ctx').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.style) { S.style = b.dataset.style; S.pts = []; S.hover = null; map.redraw(); renderCtx(); return; }
   if (b.dataset.mt) { S.mtype = b.dataset.mt; S.msel = null; map.redraw(); renderCtx(); return; }
+  if (b.dataset.a && b.dataset.a.startsWith('pl')) { placeAction(b.dataset.a); return; }
   const f = S.sel && feat(S.sel);
   switch (b.dataset.a) {
     case 'pop': S.pts.pop(); break;
@@ -655,6 +675,11 @@ $('#ctx').addEventListener('click', e => {
   map.redraw(); renderCtx();
 });
 
+$('#ctx').addEventListener('input', e => {
+  if (e.target.id !== 'plRot' || !S.place) return;
+  S.place.rot = -(+e.target.value) * Math.PI / 180; S.place.inside = null;
+  $('#plDeg').textContent = `${e.target.value}°`; map.redraw();
+});
 document.querySelectorAll('#tools [data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
 $('#undoBtn').addEventListener('click', undo);
 $('#redoBtn').addEventListener('click', redo);
@@ -713,7 +738,8 @@ const mi = (icon, a, t, sub, tog) => `<button data-m="${a}"><svg class="i"><use 
 function openMenu() {
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.zip', { type: 'application/zip' })] }));
   openSheet(`<h2>메뉴</h2><div class="menu">
-    ${mi('down', 'export', 'SHP 내보내기', 'EPSG:5186 · zip 파일로 휴대폰에 저장')}
+    ${mi('photo', 'photo', '사진으로 도면 만들기', '도면 사진 + 임소반 + 면적 → 같은 모양 소반 자동 생성')}
+    ${mi('down', 'export', 'SHP 내보내기', 'EPSG:5179 · zip 파일로 휴대폰에 저장')}
     ${canShare ? mi('share', 'share', 'SHP 보내기', '카카오톡·메일 등으로 PC에 전달') : ''}
     ${mi('down', 'offline', '오프라인 지도 받기', '인터넷 없는 산에서도 위성사진·GPS 사용')}
     ${mi('up', 'import', 'SHP 불러오기', 'QGIS에서 만든 zip 또는 shp·dbf·prj 파일')}
@@ -725,7 +751,7 @@ function openMenu() {
     ${mi('help', 'help', '사용 방법')}
     ${mi('info', 'info', '앱 정보·저작권', '만든이 산림청 양양국유림관리소 류진')}
   </div>
-  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 6.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
+  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 7.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
   sheet.querySelector('.menu').addEventListener('click', e => {
     const b = e.target.closest('button[data-m]'); if (!b) return;
     const a = b.dataset.m;
@@ -735,7 +761,7 @@ function openMenu() {
       save(); map.redraw(); renderCtx(); return;
     }
     closeSheet();
-    ({ export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
+    ({ photo: openPhotoMake, export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
   });
 }
 $('#menuBtn').addEventListener('click', openMenu);
@@ -753,7 +779,7 @@ function openInfo() {
     <p><b>앱 이름</b> 산림 도면</p>
     <p><b>만든이</b> 산림청 양양국유림관리소 류진</p>
     <p><b>만든 날짜</b> 2026. 12. 1.</p>
-    <p><b>고친 날짜</b> 2026. 12. 6. (임소반 검색, 임도 빨간 선)</p>
+    <p><b>고친 날짜</b> 2026. 12. 7. (사진으로 도면 만들기, SHP 좌표계 EPSG:5179)</p>
     <p>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>
     <p style="color:#56665b;font-size:13px">이 앱의 저작권은 만든이에게 있습니다. 만든이의 허락 없이 복사·배포·고쳐 쓰기를 할 수 없습니다.</p>
   </div><div class="btns"><button class="btn pri" id="iOk">확인</button></div>`);
@@ -762,6 +788,7 @@ function openInfo() {
 
 function openHelp() {
   openSheet(`<h2>사용 방법</h2><div class="help">
+    <p><b>사진으로 도면 만들기</b> — 메뉴 → 사진으로 도면 만들기. 도면 사진을 찍고, 임소반과 면적(ha)을 넣은 뒤 사진에서 구역 안쪽을 한 번 누르면 노란 모양이 잡힙니다. 확인을 누르면 그 모양을 면적에 맞게 키워 소반 위에 자동으로 맞춰 놓습니다. 끌어서 옮기고 막대로 돌린 뒤 확정하면 소반이 만들어지고 바로 SHP로 내보낼 수 있습니다. 선이 끊겨 잘 안 잡히면 「점 찍기」로 꼭짓점을 직접 찍으세요. 사진은 종이 바로 위에서 반듯하게 찍어야 모양이 정확합니다.</p>
     <p><b>임소반 검색</b> — 화면 맨 위 검색칸에 번호를 넣고 찾기를 누르세요. 「41-6」은 41임반 6소반, 「41」만 넣으면 41임반 전체를 찾습니다. 「현북 194-1 2」처럼 경영계획구 이름을 앞에 붙이면 그 구역에서만 찾습니다. 같은 번호가 여러 곳이면 목록에서 고릅니다.</p>
     <p><b>임도</b> — 이름에 「임도」가 들어간 SHP를 불러오면 빨간 선으로 보입니다. 레이어 관리에서 색 점을 누르면 다른 색으로 바꿀 수 있습니다.</p>
     <p><b>소반 그리기</b> — 자유곡선은 손가락이나 펜으로 경계를 한 번에 둘러 그립니다. 점 찍기는 꼭짓점을 차례로 누르고, 첫 점을 다시 누르면 완성됩니다. 다른 소반의 꼭짓점 가까이 누르면 그 점에 붙습니다.</p>
@@ -769,7 +796,7 @@ function openHelp() {
     <p><b>선·원·글자</b> — 소반을 누르고 "선·원·글자"를 누르세요. 선은 그으면 되고, 원은 가운데를 누른 채 바깥으로 끌어 크기를 정하고, 글자는 넣을 자리를 누릅니다. 그린 것을 누르면 선택되어 삭제하거나 색을 바꿀 수 있습니다. SHP로 내보내면 선·원·글자가 레이어로 따로 저장됩니다.</p>
     <p><b>수정</b> — 선택·이동에서 소반을 누르고 꼭짓점 편집을 누르세요. 점을 끌어 옮기고, 점을 눌러 삭제합니다.</p>
     <p><b>지도 이동</b> — 그리는 중에는 두 손가락으로 움직이고 확대합니다. 메뉴의 펜 전용 그리기를 켜면 손가락 한 개로도 움직입니다.</p>
-    <p><b>QGIS로 보내기</b> — 메뉴의 SHP 내보내기로 zip을 저장하거나 SHP 보내기로 PC에 전달합니다. QGIS에서 zip을 그대로 끌어다 놓으면 EPSG:5186으로 열립니다.</p>
+    <p><b>QGIS로 보내기</b> — 메뉴의 SHP 내보내기로 zip을 저장하거나 SHP 보내기로 PC에 전달합니다. QGIS에서 zip을 그대로 끌어다 놓으면 EPSG:5179로 열립니다.</p>
     <p><b>오프라인 지도</b> — 메뉴의 오프라인 지도 받기로 인터넷이 될 때 위성사진을 저장해 두세요. 산속에서 인터넷이 끊기면 저장된 사진이 나오고, GPS 버튼으로 현재 위치를 볼 수 있습니다. 화면 왼쪽 위에 "오프라인" 표시가 뜹니다.</p>
     <p><b>경영계획구 경계</b> — 레이어 버튼 → 경계 파일 넣기로 「경영계획구경계.json」을 한 번 넣어 두면 양양·현북·만월산 소반 경계가 표시됩니다. 선택·이동 상태에서 경계 안을 누르면 임반·소반·면적이 나오고, 소반을 그릴 때 경계 꼭짓점에 붙습니다. 레이어 버튼에서 끄고 켤 수 있습니다.</p>
     <p><b>QGIS에서 가져오기</b> — SHP 불러오기로 zip이나 shp·dbf·prj 파일을 함께 고릅니다. IMBAN·SOBAN 필드가 있으면 편집용 도면으로 넣을 수 있습니다.</p>
@@ -785,7 +812,7 @@ function fileBase() {
 async function exportShp(share) {
   if (!S.features.length) { toast('내보낼 소반이 없습니다.'); return; }
   const base = fileBase();
-  const out = writeShapefile(S.features.map(f => ({ rings: f.rings, props: { ...f.props, AREA_HA: +areaOf(f).toFixed(4) } })), 5186);
+  const out = writeShapefile(S.features.map(f => ({ rings: f.rings, props: { ...f.props, AREA_HA: +areaOf(f).toFixed(4) } })), 5179);
   const KS = ['shp', 'shx', 'dbf', 'prj', 'cpg'];
   const entries = KS.map(k => ({ name: `${base}.${k}`, data: out[k] }));
   // 소반 안 그림은 종류별로 따로 저장 (QGIS에서 레이어 3개로 열림)
@@ -799,7 +826,7 @@ async function exportShp(share) {
   ];
   for (const [nm, type, list, geom] of layers) {
     if (!list.length) continue;
-    const o = writeShapes(type, list.map(geom), list.map(row), MARK_FIELDS, 5186);
+    const o = writeShapes(type, list.map(geom), list.map(row), MARK_FIELDS, 5179);
     KS.forEach(k => entries.push({ name: `${base}_${nm}.${k}`, data: o[k] }));
   }
   const zip = makeZip(entries);
@@ -1081,11 +1108,9 @@ function searchKeys(q) {
   if (p.length === 3) return [[p[0], p[1] + '-' + p[2]], [p[0] + '-' + p[1], p[2]]];
   return [[p[0] + '-' + p[1], p.slice(2).join('-')]];
 }
-function doSearch(q) {
-  q = (q || '').trim();
-  if (!q) { toast('찾을 임소반 번호를 넣어 주세요.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
+function findGroups(q) {
   const keys = searchKeys(q);
-  if (!keys.length) { toast('번호를 알아보지 못했습니다.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
+  if (!keys.length) return null;
   const wpOnly = (S.base.find(L => q.includes(L.key)) || {}).key || null;
   const groups = new Map(); // 같은 임소반(여러 조각)은 하나로 묶음
   const add = (gk, label, sub, f, rings) => {
@@ -1109,7 +1134,13 @@ function doSearch(q) {
     }
     if (groups.size) break; // 앞 후보에서 찾으면 그것만 보여 줌
   }
-  const list = [...groups.values()];
+  return [...groups.values()];
+}
+function doSearch(q) {
+  q = (q || '').trim();
+  if (!q) { toast('찾을 임소반 번호를 넣어 주세요.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
+  const list = findGroups(q);
+  if (!list) { toast('번호를 알아보지 못했습니다.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
   if (!list.length) {
     S.found = null; map.redraw();
     toast(S.base.length ? `「${q}」에 맞는 임소반이 없습니다.` : `「${q}」를 찾지 못했습니다.\n레이어 → 경계 파일 넣기로 경영계획구 경계를 먼저 넣어 주세요.`);
@@ -1132,6 +1163,280 @@ function showFound(g) {
   map.redraw();
 }
 $('#srch').addEventListener('submit', e => { e.preventDefault(); $('#sIn').blur(); doSearch($('#sIn').value); });
+
+// ---------- 사진으로 도면 만들기 ----------
+// 도면 사진 → 구역 모양 뽑기 → 임소반 위에 면적만큼 키워 자동으로 맞춰 놓기 → 확정하면 소반 + SHP
+const PH = { canvas: null, rgba: null, no: '', ha: '', rings: null, mode: 'auto', pts: [], view: null, ptrs: new Map(), gest: null };
+function openPhotoMake() {
+  if (S.place) { toast('놓는 중인 사진 도면을 먼저 확정하거나 취소해 주세요.'); return; }
+  openSheet(`<h2>사진으로 도면 만들기</h2>
+    <p class="empty">도면 사진과 임소반·면적을 넣으면, 사진 속 모양 그대로 소반을 만들어 SHP로 내보냅니다.</p>
+    <label>1. 도면 사진</label>
+    <div class="row"><button class="btn" id="phCam">사진 찍기</button><button class="btn" id="phPick">앨범에서 고르기</button></div>
+    <div class="empty" id="phState">${PH.canvas ? '사진 준비됨 ✔' : '종이 바로 위에서 반듯하게 찍어 주세요.'}</div>
+    <label for="phNo">2. 임소반</label>
+    <input type="text" id="phNo" value="${esc(PH.no)}" placeholder="예) 41-6, 현북 194-1 2">
+    <label for="phHa">3. 면적 (ha)</label>
+    <input type="text" id="phHa" inputmode="decimal" value="${esc(PH.ha)}" placeholder="비우면 소반 면적 그대로">
+    <div class="btns"><button class="btn" id="phX">닫기</button><button class="btn pri" id="phGo">다음</button></div>`);
+  const keep = () => { PH.no = $('#phNo').value.trim(); PH.ha = $('#phHa').value.trim(); };
+  $('#phCam').addEventListener('click', () => { keep(); $('#photoCam').click(); });
+  $('#phPick').addEventListener('click', () => { keep(); $('#photoPick').click(); });
+  $('#phX').addEventListener('click', () => { keep(); closeSheet(); });
+  $('#phGo').addEventListener('click', () => { keep(); photoNext(); });
+}
+async function photoFile(file) {
+  if (!file) return;
+  try {
+    toast('사진을 여는 중입니다…');
+    PH.canvas = await loadPhoto(file);
+    PH.rgba = PH.canvas.getContext('2d').getImageData(0, 0, PH.canvas.width, PH.canvas.height).data;
+    PH.rings = null; PH.pts = [];
+    const st = $('#phState'); if (st) st.textContent = '사진 준비됨 ✔';
+    toast('사진을 넣었습니다.');
+  } catch (e) { toast('사진을 열지 못했습니다: ' + e.message); }
+}
+for (const id of ['#photoCam', '#photoPick']) $(id).addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; photoFile(f); });
+
+function photoNext() {
+  if (!PH.canvas) { toast('먼저 도면 사진을 찍거나 골라 주세요.'); return; }
+  const ha = PH.ha ? parseFloat(PH.ha.replace(/,/g, '')) : null;
+  if (PH.ha && !(ha > 0)) { toast('면적은 숫자로 넣어 주세요. 예) 2.35'); return; }
+  if (!PH.no) {
+    if (!ha) { toast('임소반을 넣거나, 면적을 넣어 주세요.'); return; }
+    closeSheet(); photoView({ label: '새 소반', ha, target: null, props: { IMBAN: '', SOBAN: '' } }); return;
+  }
+  const list = findGroups(PH.no);
+  if (!list) { toast('임소반 번호를 알아보지 못했습니다.\n예) 41-6, 현북 194-1 2'); return; }
+  if (!list.length) {
+    if (!ha) { toast(S.base.length ? `「${PH.no}」 임소반이 없습니다. 번호를 확인하거나 면적을 넣어 주세요.` : '경영계획구 경계가 없어 위치를 모릅니다.\n면적을 넣으면 지금 지도 가운데에 놓아 드립니다.'); return; }
+    const m = searchKeys(PH.no)[0] || ['', ''];
+    closeSheet(); photoView({ label: PH.no, ha, target: null, props: { IMBAN: m[0] || '', SOBAN: m[1] || '' } }); return;
+  }
+  const go = g => {
+    const f0 = g.feats[0], isBase = !!f0.props.wp;
+    const props = isBase ? { IMBAN: String(f0.props.i), SOBAN: g.feats.every(x => x.props.s === f0.props.s) ? String(f0.props.s) : '' }
+                         : { IMBAN: f0.props.IMBAN, SOBAN: f0.props.SOBAN };
+    let area = ha;
+    if (!area) {
+      const a = isBase ? g.feats.reduce((s, x) => s + (parseFloat(x.props.a) || 0), 0) : 0;
+      area = a > 0 ? a : g.feats.reduce((s, x) => s + polyAreaHa(x.rings), 0);
+    }
+    closeSheet();
+    photoView({ label: g.label, ha: +area.toFixed(4), target: g, props });
+  };
+  if (list.length === 1) { go(list[0]); return; }
+  openSheet(`<h2>어느 소반인가요? (${list.length}군데)</h2><div class="hits">${list.slice(0, 60).map((g, i) => `<button data-h="${i}">${esc(g.label)}${g.sub ? `<small>${esc(g.sub)}</small>` : ''}</button>`).join('')}</div>
+    <div class="btns"><button class="btn" id="hNo">뒤로</button></div>`);
+  sheet.querySelector('.hits').addEventListener('click', e => { const b = e.target.closest('button[data-h]'); if (b) go(list[+b.dataset.h]); });
+  $('#hNo').addEventListener('click', openPhotoMake);
+}
+
+// 사진 화면: 구역 안쪽을 누르면 자동으로 모양을 잡음 / 점 찍기로 직접 그림
+const phv = $('#phv'), phc = $('#phvC');
+function photoView(job) {
+  PH.job = job; PH.rings = null; PH.pts = []; PH.mode = 'auto';
+  phv.classList.add('show'); phvSize(); phvFit(); phvBar(); phvDraw();
+}
+function phvSize() {
+  const r = phc.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  phc.width = Math.round(r.width * d); phc.height = Math.round(r.height * d); PH.dpr = d; PH.cw = r.width; PH.ch = r.height;
+}
+function phvFit() {
+  const W = PH.canvas.width, H = PH.canvas.height, k = Math.min(PH.cw / W, PH.ch / H) * 0.96;
+  PH.view = { k, ox: (PH.cw - W * k) / 2, oy: (PH.ch - H * k) / 2 }; PH.fitK = k * 1.01;
+}
+const phvToImg = ([x, y]) => [(x - PH.view.ox) / PH.view.k, (y - PH.view.oy) / PH.view.k];
+const phvToScr = ([u, v]) => [PH.view.ox + u * PH.view.k, PH.view.oy + v * PH.view.k];
+function phvDraw() {
+  const c = phc.getContext('2d'), v = PH.view;
+  c.setTransform(PH.dpr, 0, 0, PH.dpr, 0, 0);
+  c.fillStyle = '#111'; c.fillRect(0, 0, PH.cw, PH.ch);
+  c.drawImage(PH.canvas, v.ox, v.oy, PH.canvas.width * v.k, PH.canvas.height * v.k);
+  const ringsPath = rings => {
+    c.beginPath();
+    for (const r of rings) { r.forEach((p, i) => { const [x, y] = phvToScr(p); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); }
+  };
+  if (PH.mode === 'auto' && PH.rings) {
+    ringsPath(PH.rings); c.fillStyle = 'rgba(215,242,92,.35)'; c.fill('evenodd');
+    c.strokeStyle = '#000'; c.lineWidth = 5; c.stroke(); c.strokeStyle = '#d7f25c'; c.lineWidth = 2.5; c.stroke();
+  }
+  if (PH.mode === 'point' && PH.pts.length) {
+    const sp = PH.pts.map(phvToScr);
+    c.beginPath(); sp.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); if (sp.length >= 3) c.closePath();
+    if (sp.length >= 3) { c.fillStyle = 'rgba(215,242,92,.3)'; c.fill(); }
+    c.strokeStyle = '#d7f25c'; c.lineWidth = 3; c.stroke();
+    sp.forEach(([x, y], i) => { c.beginPath(); c.arc(x, y, i ? 5 : 8, 0, 7); c.fillStyle = i ? '#fff' : '#d7f25c'; c.fill(); c.strokeStyle = '#000'; c.lineWidth = 1; c.stroke(); });
+  }
+}
+function phvBar() {
+  const j = PH.job, auto = PH.mode === 'auto';
+  const ok = auto ? !!PH.rings : PH.pts.length >= 3;
+  $('#phvMsg').innerHTML = `<b>${esc(j.label)}</b> · ${j.ha}ha<br>` + (auto
+    ? (PH.rings ? '노란 구역이 맞으면 「다음」을 누르세요. 다른 곳을 누르면 다시 찾습니다.' : '사진에서 <b>도면 구역 안쪽</b>을 한 번 누르세요. 경계선을 따라 모양을 자동으로 잡습니다.')
+    : `사진 위 꼭짓점을 차례로 찍으세요 (${PH.pts.length}개). 두 손가락으로 확대할 수 있습니다.`);
+  $('#phvBar').innerHTML = `<div class="seg"><button data-pm="auto" class="${auto ? 'on' : ''}">자동 찾기</button><button data-pm="point" class="${auto ? '' : 'on'}">점 찍기</button></div>
+    ${auto ? '' : `<button class="chip" data-pv="pop" ${PH.pts.length ? '' : 'disabled'}>점 취소</button>`}
+    <button class="chip warn" data-pv="no">취소</button>
+    <button class="chip pri" data-pv="ok" ${ok ? '' : 'disabled'}>다음</button>`;
+}
+$('#phvBar').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.pm) { PH.mode = b.dataset.pm; phvBar(); phvDraw(); return; }
+  if (b.dataset.pv === 'pop') { PH.pts.pop(); phvBar(); phvDraw(); return; }
+  if (b.dataset.pv === 'no') { phv.classList.remove('show'); return; }
+  if (b.dataset.pv === 'ok') {
+    const rings = PH.mode === 'auto' ? PH.rings : [PH.pts.slice()];
+    if (!rings) return;
+    phv.classList.remove('show'); startPlace(rings);
+  }
+});
+function phvTap(p) {
+  const [u, v] = phvToImg(p), W = PH.canvas.width, H = PH.canvas.height;
+  if (u < 0 || v < 0 || u >= W || v >= H) return;
+  if (PH.mode === 'point') {
+    if (PH.pts.length >= 3) { const f = phvToScr(PH.pts[0]); if (Math.hypot(f[0] - p[0], f[1] - p[1]) < 18) { phvBar(); toast('다 찍었으면 「다음」을 누르세요.'); return; } }
+    PH.pts.push([u, v]); phvBar(); phvDraw(); return;
+  }
+  $('#phvMsg').textContent = '모양을 찾는 중입니다…';
+  setTimeout(() => {
+    const r = extractRegion(PH.rgba, W, H, [u, v]);
+    if (r.error) { PH.rings = null; toast(r.error); } else PH.rings = r.rings;
+    phvBar(); phvDraw();
+  }, 20);
+}
+// 사진 화면 손가락 처리: 한 손가락 누르기 = 선택, 두 손가락 = 확대·이동
+phc.addEventListener('pointerdown', e => {
+  phc.setPointerCapture(e.pointerId);
+  const r = phc.getBoundingClientRect(), p = [e.clientX - r.left, e.clientY - r.top];
+  PH.ptrs.set(e.pointerId, { p, s: p, t: performance.now() });
+  if (PH.ptrs.size === 2) {
+    const [a, b] = [...PH.ptrs.values()];
+    PH.gest = { d: Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]), m: [(a.p[0] + b.p[0]) / 2, (a.p[1] + b.p[1]) / 2], v: { ...PH.view } };
+  }
+});
+phc.addEventListener('pointermove', e => {
+  const pt = PH.ptrs.get(e.pointerId); if (!pt) return;
+  const r = phc.getBoundingClientRect(); pt.p = [e.clientX - r.left, e.clientY - r.top];
+  if (PH.gest && PH.ptrs.size >= 2) {
+    const [a, b] = [...PH.ptrs.values()], g = PH.gest;
+    const d = Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]), m = [(a.p[0] + b.p[0]) / 2, (a.p[1] + b.p[1]) / 2];
+    const k = Math.max(0.1, Math.min(20, g.v.k * d / g.d));
+    PH.view = { k, ox: m[0] - (g.m[0] - g.v.ox) * k / g.v.k, oy: m[1] - (g.m[1] - g.v.oy) * k / g.v.k };
+    phvDraw();
+  } else if (!PH.gest && PH.ptrs.size === 1 && Math.hypot(pt.p[0] - pt.s[0], pt.p[1] - pt.s[1]) > 8 && PH.view.k > PH.fitK) {
+    PH.view.ox += pt.p[0] - (pt.last || pt.s)[0]; PH.view.oy += pt.p[1] - (pt.last || pt.s)[1]; pt.last = pt.p; pt.pan = true; phvDraw();
+  }
+});
+const phvUp = e => {
+  const pt = PH.ptrs.get(e.pointerId); PH.ptrs.delete(e.pointerId);
+  if (!pt) return;
+  if (PH.gest) { if (!PH.ptrs.size) PH.gest = null; return; }
+  if (e.type === 'pointerup' && !pt.pan && Math.hypot(pt.p[0] - pt.s[0], pt.p[1] - pt.s[1]) < 10 && performance.now() - pt.t < 600) phvTap(pt.p);
+};
+phc.addEventListener('pointerup', phvUp);
+phc.addEventListener('pointercancel', phvUp);
+window.addEventListener('resize', () => { if (phv.classList.contains('show')) { phvSize(); phvFit(); phvDraw(); } });
+
+// 지도 위에 놓기
+function startPlace(ringsPx) {
+  const j = PH.job, aM2 = j.ha * 10000;
+  let loc;
+  try { loc = shapeToLocal(ringsPx, aM2); } catch (e) { toast(e.message); return; }
+  const tgt = j.target ? j.target.feats.map(f => f.rings.map(r => r.map(p => toTM(p[0], p[1], 5186)))) : null;
+  let X, Y;
+  if (tgt) {
+    const cs = tgt.map(poly => centroid(poly[0])); X = cs.reduce((s, c) => s + c[0], 0) / cs.length; Y = cs.reduce((s, c) => s + c[1], 0) / cs.length;
+  } else [X, Y] = toTM(...map.getCenter(), 5186);
+  S.place = { local: loc.rings, s: loc.s, pc: loc.px0, rot: 0, X, Y, tgt, img: PH.canvas, showImg: true, inside: null, label: j.label, ha: j.ha, props: j.props, drag: null };
+  if (S.sel) S.sel = null;
+  S.editing = false; S.tool = 'select'; document.querySelectorAll('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === 'select'));
+  clearTimeout(foundTimer);
+  if (j.target) { S.found = { rings: j.target.rings }; const b = boundsOf([{ rings: j.target.rings }, { rings: placeLL() }]); if (b) map.fitBounds(b, 50); }
+  else { const b = boundsOf([{ rings: placeLL() }]); if (b) map.fitBounds(b, 60); }
+  renderCtx(); map.redraw();
+  if (tgt) runFit();
+  else toast('경계 자료가 없어 지도 가운데에 놓았습니다. 끌어서 옮기세요.');
+}
+function runFit() {
+  const P = S.place; if (!P || !P.tgt) return;
+  toast('사진 모양을 소반에 맞추는 중입니다…');
+  setTimeout(() => {
+    if (S.place !== P) return;
+    const r = autoFit(P.local, P.tgt, { rot: 0 });
+    Object.assign(P, { rot: r.rot, X: r.X, Y: r.Y, inside: r.inside });
+    renderCtx(); map.redraw();
+    toast(r.inside > 0.97 ? '소반 안에 맞춰 놓았습니다. 위치·방향을 확인하고 확정하세요.' : `소반 안에 ${Math.round(r.inside * 100)}%만 들어갑니다.\n면적·모양을 확인하고 끌어서 옮기거나 돌려 주세요.`);
+  }, 40);
+}
+function placeLL() {
+  const P = S.place;
+  return place(P.local, P).map(r => r.map(([x, y]) => fromTM(x, y, 5186)));
+}
+function drawPlace(ctx, m, path) {
+  const P = S.place;
+  if (P.showImg && P.img) {
+    // 사진 픽셀 → 제자리 미터 좌표 → 지도 화면 (닮음 변환이라 세 점으로 충분)
+    const c = Math.cos(P.rot), s = Math.sin(P.rot);
+    const toScr = (u, v) => {
+      const x = (u - P.pc[0]) * P.s, y = (-v - P.pc[1]) * P.s;
+      return m.project(...fromTM(P.X + c * x - s * y, P.Y + s * x + c * y, 5186));
+    };
+    const W = P.img.width, H = P.img.height, o = toScr(0, 0), a = toScr(W, 0), b = toScr(0, H);
+    ctx.save(); ctx.globalAlpha = 0.5;
+    ctx.transform((a[0] - o[0]) / W, (a[1] - o[1]) / W, (b[0] - o[0]) / H, (b[1] - o[1]) / H, o[0], o[1]);
+    ctx.drawImage(P.img, 0, 0); ctx.restore();
+  }
+  const rings = placeLL();
+  path(rings);
+  ctx.fillStyle = 'rgba(215,242,92,.32)'; ctx.fill('evenodd');
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 5; ctx.stroke();
+  ctx.setLineDash([9, 6]); ctx.strokeStyle = '#d7f25c'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
+  const sr = rings[0].map(p => m.project(...p));
+  let [cx, cy] = centroid(sr);
+  if (!pointInPoly([cx, cy], rings.map(r => r.map(p => m.project(...p))))) [cx, cy] = interiorPoint(rings.map(r => r.map(p => m.project(...p))), cy);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  halo(ctx, `${P.ha}ha`, cx, cy, '700 14px sans-serif');
+}
+function placeCtx() {
+  const P = S.place, deg = Math.round(-normRot(P.rot) * 180 / Math.PI);
+  return `<div class="msg"><b>${esc(P.label)}</b> · ${P.ha}ha${P.inside != null ? ` · 소반 안 ${Math.round(P.inside * 100)}%` : ''}<br>노란 모양 안쪽을 끌어 옮기고, 막대로 돌리세요.</div>
+    <input type="range" id="plRot" min="-180" max="180" step="1" value="${deg}" aria-label="돌리기" style="flex:1 1 150px;accent-color:#d7f25c">
+    <span id="plDeg" style="min-width:42px">${deg}°</span>
+    <button class="chip" data-a="plL" aria-label="왼쪽으로 2도">↺</button><button class="chip" data-a="plR" aria-label="오른쪽으로 2도">↻</button>
+    ${P.tgt ? '<button class="chip" data-a="plFit">자동 맞추기</button>' : ''}
+    <button class="chip" data-a="plImg">사진 ${P.showImg ? '끄기' : '켜기'}</button>
+    <button class="chip warn" data-a="plNo">취소</button>
+    <button class="chip pri" data-a="plOk">확정</button>`;
+}
+function placeAction(a) {
+  const P = S.place; if (!P) return;
+  const d2 = 2 * Math.PI / 180;
+  if (a === 'plL') { P.rot += d2; P.inside = null; }
+  else if (a === 'plR') { P.rot -= d2; P.inside = null; }
+  else if (a === 'plFit') { runFit(); return; }
+  else if (a === 'plImg') P.showImg = !P.showImg;
+  else if (a === 'plNo') { S.place = null; S.found = null; toast('사진 도면 놓기를 취소했습니다.'); }
+  else if (a === 'plOk') { commitPlace(); return; }
+  renderCtx(); map.redraw();
+}
+function commitPlace() {
+  const P = S.place, rings = placeLL();
+  pushHist();
+  const f = { id: S.nextId++, rings, props: { IMBAN: P.props.IMBAN || '', SOBAN: P.props.SOBAN || '', BIGO: '사진 도면으로 만듦', COLOR: PALETTE[S.features.length % PALETTE.length] } };
+  S.features.push(f); S.sel = f.id; S.place = null; S.found = null;
+  changed(); renderCtx();
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.zip', { type: 'application/zip' })] }));
+  openSheet(`<h2>소반을 만들었습니다</h2>
+    <div class="area"><b>${esc(labelOf(f))}</b> · 면적 <b>${fmtHa(areaOf(f))}</b> (${Math.round(areaOf(f) * 10000).toLocaleString()}㎡)</div>
+    <p class="empty">꼭짓점이 어긋난 곳은 「꼭짓점 편집」으로 고칠 수 있습니다.</p>
+    <div class="btns"><button class="btn" id="dProp">속성 고치기</button><button class="btn pri" id="dExp">SHP 내보내기</button></div>
+    ${canShare ? '<div class="btns" style="margin-top:8px"><button class="btn" id="dShare">SHP 보내기 (카카오톡 등)</button><button class="btn" id="dClose">닫기</button></div>' : '<div class="btns" style="margin-top:8px"><button class="btn" id="dClose">닫기</button></div>'}`);
+  $('#dProp').addEventListener('click', () => openProps(f));
+  $('#dExp').addEventListener('click', () => { closeSheet(); exportShp(false); });
+  if (canShare) $('#dShare').addEventListener('click', () => { closeSheet(); exportShp(true); });
+  $('#dClose').addEventListener('click', closeSheet);
+}
 
 // ---------- 인터넷 연결 표시 ----------
 function updNet() {
