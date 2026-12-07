@@ -1,7 +1,7 @@
 // 앱 파일을 저장해 두어 인터넷이 없는 현장에서도 앱이 열리게 함
 // (위성사진은 앱의 '오프라인 지도 받기'로 따로 저장: forestmap-tiles-v1, 경계 자료는 forestmap-data-v1)
-const V = 'forestmap-v6'; // 2026-12-06 임소반 검색·임도 빨간 선
-const FILES = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/map.js', 'js/geo.js', 'js/shp.js', 'js/zip.js', 'js/offline.js', 'icons/icon-192.png', 'icons/icon-512.png'];
+const V = 'forestmap-v8'; // 2026-12-07 사진으로 도면 만들기 추가
+const FILES = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/map.js', 'js/geo.js', 'js/shp.js', 'js/zip.js', 'js/offline.js', 'js/photo.js', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && !k.startsWith('forestmap-tiles') && !k.startsWith('forestmap-data')).map(k => caches.delete(k))))); self.clients.claim();
