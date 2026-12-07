@@ -230,6 +230,26 @@ export function shapeToLocal(ringsPx, areaM2) {
   return { rings: flip.map(r => r.map(([x, y]) => [(x - cx) * s, (y - cy) * s])), s, px0: [cx, cy] }; // px0: 뒤집은 좌표(y=-v)의 면적 중심
 }
 
+// 여러 모양(각각 [바깥, 구멍…])을 한 사진 비율 그대로 묶어서 총면적에 맞춤
+export function shapesToLocal(polysPx, areaM2) {
+  const flips = polysPx.map(poly => poly.map(r => r.map(([x, y]) => [x, -y])));
+  let tot = 0, cx = 0, cy = 0;
+  for (const fl of flips) {
+    const ap = Math.abs(signedArea(fl[0])) - fl.slice(1).reduce((s, r) => s + Math.abs(signedArea(r)), 0);
+    const o = fl[0]; let x0 = 0, y0 = 0, a = 0;
+    for (let i = 0; i < o.length; i++) {
+      const [x1, y1] = o[i], [x2, y2] = o[(i + 1) % o.length], f = x1 * y2 - x2 * y1;
+      x0 += (x1 + x2) * f; y0 += (y1 + y2) * f; a += f;
+    }
+    if (!a) continue;
+    cx += x0 / (3 * a) * ap; cy += y0 / (3 * a) * ap; tot += ap;
+  }
+  if (tot <= 0) throw new Error('모양 면적을 계산하지 못했습니다');
+  cx /= tot; cy /= tot;
+  const s = Math.sqrt(areaM2 / tot);
+  return { polys: flips.map(fl => fl.map(r => r.map(([x, y]) => [(x - cx) * s, (y - cy) * s]))), s, px0: [cx, cy] };
+}
+
 export function place(local, { rot, X, Y }) {
   const c = Math.cos(rot), s = Math.sin(rot);
   return local.map(r => r.map(([x, y]) => [X + c * x - s * y, Y + s * x + c * y]));
@@ -238,8 +258,10 @@ export function place(local, { rot, X, Y }) {
 // 목표(소반 경계, 미터 좌표) 안에 모양이 가장 잘 들어가고, 경계선이 겹치는 자리·방향을 찾음
 // prefer: { rot } 처음 방향(북쪽 위). 반환 { rot, X, Y, inside(0~1) }
 export function autoFit(local, targetRings, prefer = { rot: 0 }) {
+  // local: 모양 하나([바깥, 구멍…]) 또는 여러 개([[바깥, 구멍…], …])
+  const polys = typeof local[0][0][0] === 'number' ? [local] : local;
   // 목표 격자
-  const tb = bbox(targetRings.flat(2)), lb = bbox(local[0]);
+  const tb = bbox(targetRings.flat(2)), lb = bbox(polys.flatMap(p => p[0]));
   const rad = Math.hypot(lb[2] - lb[0], lb[3] - lb[1]) / 2;
   const pad = rad * 0.3;
   const gx0 = tb[0] - pad, gy0 = tb[1] - pad, GW = tb[2] - tb[0] + 2 * pad, GH = tb[3] - tb[1] + 2 * pad;
@@ -263,10 +285,10 @@ export function autoFit(local, targetRings, prefer = { rot: 0 }) {
   }
   // 모양 표본점: 안쪽 + 경계
   const inner = [], lw = lb[2] - lb[0], lh = lb[3] - lb[1], st = Math.sqrt(lw * lh / 600);
-  for (let y = lb[1] + st / 2; y < lb[3]; y += st) for (let x = lb[0] + st / 2; x < lb[2]; x += st) if (pointInPoly([x, y], local)) inner.push([x, y]);
+  for (let y = lb[1] + st / 2; y < lb[3]; y += st) for (let x = lb[0] + st / 2; x < lb[2]; x += st) if (polys.some(p => pointInPoly([x, y], p))) inner.push([x, y]);
   const edge = [];
-  for (const r of local.slice(0, 1)) {
-    const per = r.reduce((s, p, i) => s + Math.hypot(p[0] - r[(i + 1) % r.length][0], p[1] - r[(i + 1) % r.length][1]), 0), es = per / 240;
+  for (const r of polys.map(p => p[0])) {
+    const per = r.reduce((s, p, i) => s + Math.hypot(p[0] - r[(i + 1) % r.length][0], p[1] - r[(i + 1) % r.length][1]), 0), es = per / Math.max(60, Math.round(240 / polys.length));
     for (let i = 0; i < r.length; i++) {
       const a = r[i], b = r[(i + 1) % r.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
       for (let t = 0; t < L; t += es) edge.push([a[0] + (b[0] - a[0]) * t / L, a[1] + (b[1] - a[1]) * t / L]);

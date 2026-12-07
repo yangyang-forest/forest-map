@@ -4,7 +4,7 @@ import { MapView, BASEMAPS } from './map.js';
 import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
 import { writeShapefile, writeShapes, MARK_FIELDS, readShapefile } from './shp.js';
 import { makeZip, readZip } from './zip.js';
-import { loadPhoto, extractRegion, shapeToLocal, autoFit, place, normRot } from './photo.js';
+import { loadPhoto, extractRegion, shapesToLocal, autoFit, place, normRot } from './photo.js';
 import { tilesForBoxes, estimateMB, downloadTiles, savedCount, usageMB, clearTiles, askPersist } from './offline.js';
 
 const $ = s => document.querySelector(s);
@@ -346,7 +346,7 @@ function pointer(phase, p, e) {
   if (S.place) {
     const P = S.place;
     if (phase === 'down') {
-      if (!pointInPoly(map.unproject(...p), placeLL())) return false; // 바깥은 지도 이동
+      const ll = map.unproject(...p); if (!placeLL().some(pp => pointInPoly(ll, pp))) return false; // 바깥은 지도 이동
       P.drag = toTM(...map.unproject(...p), 5186); return true;
     }
     if (!P.drag) return false;
@@ -791,7 +791,7 @@ function openInfo() {
     <p><b>앱 이름</b> 산림 도면</p>
     <p><b>만든이</b> 산림청 양양국유림관리소 류진</p>
     <p><b>만든 날짜</b> 2026. 12. 1.</p>
-    <p><b>고친 날짜</b> 2026. 12. 7. (임소반 4자리 표기·검색, 사진 도면 여러 개 만들기, 임도 파란 선)</p>
+    <p><b>고친 날짜</b> 2026. 12. 7. (임소반 4자리 표기·검색, 한 사진에서 여러 모양 점 찍기, 임도 파란 선)</p>
     <p>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>
     <p style="color:#56665b;font-size:13px">이 앱의 저작권은 만든이에게 있습니다. 만든이의 허락 없이 복사·배포·고쳐 쓰기를 할 수 없습니다.</p>
   </div><div class="btns"><button class="btn pri" id="iOk">확인</button></div>`);
@@ -800,7 +800,7 @@ function openInfo() {
 
 function openHelp() {
   openSheet(`<h2>사용 방법</h2><div class="help">
-    <p><b>사진으로 도면 만들기</b> — 메뉴 → 사진으로 도면 만들기. 도면 사진을 찍고, 임소반과 면적(ha)을 넣은 뒤 사진에서 구역 안쪽을 한 번 누르면 노란 모양이 잡힙니다. 확인을 누르면 그 모양을 면적에 맞게 키워 소반 위에 자동으로 맞춰 놓습니다. 끌어서 옮기고 막대로 돌린 뒤 확정하면 소반이 만들어지고 바로 SHP로 내보낼 수 있습니다. 선이 끊겨 잘 안 잡히면 「점 찍기」로 꼭짓점을 직접 찍으세요. 확정한 뒤 「같은 사진으로 하나 더」를 누르면 같은 사진에서 다른 소반을 이어서 만들 수 있습니다. 이미 만든 모양은 사진 위에 하늘색으로 보입니다. 사진은 종이 바로 위에서 반듯하게 찍어야 모양이 정확합니다.</p>
+    <p><b>사진으로 도면 만들기</b> — 메뉴 → 사진으로 도면 만들기. 도면 사진을 찍고, 임소반과 면적(ha)을 넣은 뒤 사진에서 구역 안쪽을 한 번 누르면 노란 모양이 잡힙니다. 확인을 누르면 그 모양을 면적에 맞게 키워 소반 위에 자동으로 맞춰 놓습니다. 끌어서 옮기고 막대로 돌린 뒤 확정하면 소반이 만들어지고 바로 SHP로 내보낼 수 있습니다. 선이 끊겨 잘 안 잡히면 「점 찍기」로 꼭짓점을 직접 찍으세요. 점 찍기에서는 첫 점을 다시 눌러 모양을 닫은 뒤, 같은 화면 옆에 다른 모양을 계속 찍을 수 있습니다. 다 그리고 「다음」을 누르면 그린 모양들이 사진 속 위치 그대로 함께 놓이고, 확정하면 모양마다 따로 소반이 만들어집니다. 확정한 뒤 「같은 사진으로 하나 더」를 누르면 같은 사진에서 다른 소반을 이어서 만들 수 있습니다. 이미 만든 모양은 사진 위에 하늘색으로 보입니다. 사진은 종이 바로 위에서 반듯하게 찍어야 모양이 정확합니다.</p>
     <p><b>임소반 표기·검색</b> — 산림청 규정대로 임반-보조임반-소반-보조소반으로 씁니다. 40임반 11소반은 「40-0-11-0」입니다. 검색칸에 「40-0-11-0」을 넣고 찾기를 누르세요. 「40-11」처럼 줄여 써도 찾고, 「40」만 넣으면 40임반 전체를 찾습니다. 「현북 194-1-2-0」처럼 경영계획구 이름을 앞에 붙이면 그 구역에서만 찾습니다.</p>
     <p><b>임도</b> — 이름에 「임도」가 들어간 SHP를 불러오면 파란 선으로 보입니다. 레이어 관리에서 색 점을 누르면 다른 색으로 바꿀 수 있습니다.</p>
     <p><b>소반 그리기</b> — 자유곡선은 손가락이나 펜으로 경계를 한 번에 둘러 그립니다. 점 찍기는 꼭짓점을 차례로 누르고, 첫 점을 다시 누르면 완성됩니다. 다른 소반의 꼭짓점 가까이 누르면 그 점에 붙습니다.</p>
@@ -1187,7 +1187,7 @@ $('#srch').addEventListener('submit', e => { e.preventDefault(); $('#sIn').blur(
 
 // ---------- 사진으로 도면 만들기 ----------
 // 도면 사진 → 구역 모양 뽑기 → 임소반 위에 면적만큼 키워 자동으로 맞춰 놓기 → 확정하면 소반 + SHP
-const PH = { canvas: null, rgba: null, no: '', ha: '', rings: null, mode: 'auto', lastMode: 'auto', pts: [], done: [], view: null, ptrs: new Map(), gest: null };
+const PH = { canvas: null, rgba: null, no: '', ha: '', rings: null, mode: 'auto', lastMode: 'auto', pts: [], shapes: [], done: [], view: null, ptrs: new Map(), gest: null };
 function openPhotoMake() {
   if (S.place) { toast('놓는 중인 사진 도면을 먼저 확정하거나 취소해 주세요.'); return; }
   openSheet(`<h2>사진으로 도면 만들기</h2>
@@ -1258,7 +1258,7 @@ function photoNext() {
 // 사진 화면: 구역 안쪽을 누르면 자동으로 모양을 잡음 / 점 찍기로 직접 그림
 const phv = $('#phv'), phc = $('#phvC');
 function photoView(job) {
-  PH.job = job; PH.rings = null; PH.pts = []; PH.mode = PH.lastMode || 'auto';
+  PH.job = job; PH.rings = null; PH.pts = []; PH.shapes = []; PH.mode = PH.lastMode || 'auto';
   phv.classList.add('show'); phvSize(); phvFit(); phvBar(); phvDraw();
 }
 function phvSize() {
@@ -1282,9 +1282,9 @@ function phvDraw() {
   };
   // 같은 사진으로 이미 만든 모양 (하늘색)
   for (const d of PH.done) {
-    ringsPath(d.rings); c.fillStyle = 'rgba(0,229,255,.18)'; c.fill('evenodd');
+    ringsPath(d.polys.flat(1)); c.fillStyle = 'rgba(0,229,255,.18)'; c.fill('evenodd');
     c.setLineDash([7, 5]); c.strokeStyle = '#00e5ff'; c.lineWidth = 2; c.stroke(); c.setLineDash([]);
-    const sp = d.rings[0].map(phvToScr), cx = sp.reduce((a, p) => a + p[0], 0) / sp.length, cy = sp.reduce((a, p) => a + p[1], 0) / sp.length;
+    const sp = d.polys[0][0].map(phvToScr), cx = sp.reduce((a, p) => a + p[0], 0) / sp.length, cy = sp.reduce((a, p) => a + p[1], 0) / sp.length;
     c.font = '700 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
     c.lineWidth = 3; c.strokeStyle = '#000'; c.strokeText(d.label, cx, cy); c.fillStyle = '#00e5ff'; c.fillText(d.label, cx, cy);
   }
@@ -1292,6 +1292,14 @@ function phvDraw() {
     ringsPath(PH.rings); c.fillStyle = 'rgba(215,242,92,.35)'; c.fill('evenodd');
     c.strokeStyle = '#000'; c.lineWidth = 5; c.stroke(); c.strokeStyle = '#d7f25c'; c.lineWidth = 2.5; c.stroke();
   }
+  // 점 찍기로 이미 닫은 모양들 (번호 표시)
+  if (PH.mode === 'point') PH.shapes.forEach((sh, n) => {
+    ringsPath([sh]); c.fillStyle = 'rgba(215,242,92,.35)'; c.fill();
+    c.strokeStyle = '#000'; c.lineWidth = 5; c.stroke(); c.strokeStyle = '#d7f25c'; c.lineWidth = 2.5; c.stroke();
+    const sp = sh.map(phvToScr), cx = sp.reduce((a, p) => a + p[0], 0) / sp.length, cy = sp.reduce((a, p) => a + p[1], 0) / sp.length;
+    c.beginPath(); c.arc(cx, cy, 13, 0, 7); c.fillStyle = '#d7f25c'; c.fill(); c.strokeStyle = '#000'; c.lineWidth = 1.5; c.stroke();
+    c.fillStyle = '#000'; c.font = '700 14px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(String(n + 1), cx, cy);
+  });
   if (PH.mode === 'point' && PH.pts.length) {
     const sp = PH.pts.map(phvToScr);
     c.beginPath(); sp.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); if (sp.length >= 3) c.closePath();
@@ -1302,32 +1310,49 @@ function phvDraw() {
 }
 function phvBar() {
   const j = PH.job, auto = PH.mode === 'auto';
-  const ok = auto ? !!PH.rings : PH.pts.length >= 3;
+  const ok = auto ? !!PH.rings : (PH.shapes.length > 0 || PH.pts.length >= 3);
   $('#phvMsg').innerHTML = `<b>${esc(j.label)}</b> · ${j.ha}ha<br>` + (auto
     ? (PH.rings ? '노란 구역이 맞으면 「다음」을 누르세요. 다른 곳을 누르면 다시 찾습니다.' : '사진에서 <b>도면 구역 안쪽</b>을 한 번 누르세요. 경계선을 따라 모양을 자동으로 잡습니다.')
-    : `사진 위 꼭짓점을 차례로 찍으세요 (${PH.pts.length}개). 두 손가락으로 확대할 수 있습니다.`);
+    : (PH.shapes.length
+      ? `모양 ${PH.shapes.length}개 완성 · 지금 찍은 점 ${PH.pts.length}개<br>옆에 다른 모양을 이어서 찍거나, 다 그렸으면 「다음」을 누르세요.`
+      : `꼭짓점을 차례로 찍고 <b>첫 점을 다시 누르면</b> 모양이 닫힙니다 (${PH.pts.length}개).<br>닫은 뒤 옆에 다른 모양을 계속 찍을 수 있습니다.`));
   $('#phvBar').innerHTML = `<div class="seg"><button data-pm="auto" class="${auto ? 'on' : ''}">자동 찾기</button><button data-pm="point" class="${auto ? '' : 'on'}">점 찍기</button></div>
-    ${auto ? '' : `<button class="chip" data-pv="pop" ${PH.pts.length ? '' : 'disabled'}>점 취소</button>`}
+    ${auto ? '' : `<button class="chip" data-pv="pop" ${PH.pts.length || PH.shapes.length ? '' : 'disabled'}>점 취소</button>`}
     <button class="chip warn" data-pv="no">취소</button>
     <button class="chip pri" data-pv="ok" ${ok ? '' : 'disabled'}>다음</button>`;
 }
 $('#phvBar').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.pm) { PH.mode = b.dataset.pm; phvBar(); phvDraw(); return; }
-  if (b.dataset.pv === 'pop') { PH.pts.pop(); phvBar(); phvDraw(); return; }
+  if (b.dataset.pv === 'pop') {
+    // 찍던 점이 없으면 마지막으로 닫은 모양을 다시 열어 점을 하나씩 지울 수 있게 함
+    if (PH.pts.length) PH.pts.pop(); else if (PH.shapes.length) PH.pts = PH.shapes.pop();
+    phvBar(); phvDraw(); return;
+  }
   if (b.dataset.pv === 'no') { phv.classList.remove('show'); return; }
   if (b.dataset.pv === 'ok') {
-    const rings = PH.mode === 'auto' ? PH.rings : [PH.pts.slice()];
-    if (!rings) return;
-    PH.lastRings = rings; PH.lastMode = PH.mode;
-    phv.classList.remove('show'); startPlace(rings);
+    let polys;
+    if (PH.mode === 'auto') { if (!PH.rings) return; polys = [PH.rings]; }
+    else {
+      const sh = PH.shapes.slice(); if (PH.pts.length >= 3) sh.push(PH.pts.slice());
+      if (!sh.length) return;
+      polys = sh.map(r => [r]); PH.shapes = []; PH.pts = [];
+    }
+    PH.lastPolys = polys; PH.lastMode = PH.mode;
+    phv.classList.remove('show'); startPlace(polys);
   }
 });
 function phvTap(p) {
   const [u, v] = phvToImg(p), W = PH.canvas.width, H = PH.canvas.height;
   if (u < 0 || v < 0 || u >= W || v >= H) return;
   if (PH.mode === 'point') {
-    if (PH.pts.length >= 3) { const f = phvToScr(PH.pts[0]); if (Math.hypot(f[0] - p[0], f[1] - p[1]) < 18) { phvBar(); toast('다 찍었으면 「다음」을 누르세요.'); return; } }
+    if (PH.pts.length >= 3) {
+      const f = phvToScr(PH.pts[0]);
+      if (Math.hypot(f[0] - p[0], f[1] - p[1]) < 22) {
+        PH.shapes.push(PH.pts); PH.pts = []; phvBar(); phvDraw();
+        toast(`${PH.shapes.length}번 모양을 닫았습니다.\n옆에 다음 모양을 찍거나 「다음」을 누르세요.`); return;
+      }
+    }
     PH.pts.push([u, v]); phvBar(); phvDraw(); return;
   }
   $('#phvMsg').textContent = '모양을 찾는 중입니다…';
@@ -1371,21 +1396,21 @@ phc.addEventListener('pointercancel', phvUp);
 window.addEventListener('resize', () => { if (phv.classList.contains('show')) { phvSize(); phvFit(); phvDraw(); } });
 
 // 지도 위에 놓기
-function startPlace(ringsPx) {
+function startPlace(polysPx) {
   const j = PH.job, aM2 = j.ha * 10000;
   let loc;
-  try { loc = shapeToLocal(ringsPx, aM2); } catch (e) { toast(e.message); return; }
+  try { loc = shapesToLocal(polysPx, aM2); } catch (e) { toast(e.message); return; }
   const tgt = j.target ? j.target.feats.map(f => f.rings.map(r => r.map(p => toTM(p[0], p[1], 5186)))) : null;
   let X, Y;
   if (tgt) {
     const cs = tgt.map(poly => centroid(poly[0])); X = cs.reduce((s, c) => s + c[0], 0) / cs.length; Y = cs.reduce((s, c) => s + c[1], 0) / cs.length;
   } else [X, Y] = toTM(...map.getCenter(), 5186);
-  S.place = { local: loc.rings, s: loc.s, pc: loc.px0, rot: 0, X, Y, tgt, img: PH.canvas, showImg: true, inside: null, label: j.label, ha: j.ha, props: j.props, drag: null };
+  S.place = { local: loc.polys, s: loc.s, pc: loc.px0, rot: 0, X, Y, tgt, img: PH.canvas, showImg: true, inside: null, label: j.label, ha: j.ha, props: j.props, drag: null };
   if (S.sel) S.sel = null;
   S.editing = false; S.tool = 'select'; document.querySelectorAll('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === 'select'));
   clearTimeout(foundTimer);
-  if (j.target) { S.found = { rings: j.target.rings }; const b = boundsOf([{ rings: j.target.rings }, { rings: placeLL() }]); if (b) map.fitBounds(b, 50); }
-  else { const b = boundsOf([{ rings: placeLL() }]); if (b) map.fitBounds(b, 60); }
+  if (j.target) { S.found = { rings: j.target.rings }; const b = boundsOf([{ rings: j.target.rings }, ...placeLL().map(r => ({ rings: r }))]); if (b) map.fitBounds(b, 50); }
+  else { const b = boundsOf(placeLL().map(r => ({ rings: r }))); if (b) map.fitBounds(b, 60); }
   renderCtx(); map.redraw();
   if (tgt) runFit();
   else toast('경계 자료가 없어 지도 가운데에 놓았습니다. 끌어서 옮기세요.');
@@ -1401,9 +1426,10 @@ function runFit() {
     toast(r.inside > 0.97 ? '소반 안에 맞춰 놓았습니다. 위치·방향을 확인하고 확정하세요.' : `소반 안에 ${Math.round(r.inside * 100)}%만 들어갑니다.\n면적·모양을 확인하고 끌어서 옮기거나 돌려 주세요.`);
   }, 40);
 }
+// 놓는 중인 모양들 (모양마다 [바깥, 구멍…], 경위도)
 function placeLL() {
   const P = S.place;
-  return place(P.local, P).map(r => r.map(([x, y]) => fromTM(x, y, 5186)));
+  return P.local.map(poly => place(poly, P).map(r => r.map(([x, y]) => fromTM(x, y, 5186))));
 }
 function drawPlace(ctx, m, path) {
   const P = S.place;
@@ -1419,8 +1445,8 @@ function drawPlace(ctx, m, path) {
     ctx.transform((a[0] - o[0]) / W, (a[1] - o[1]) / W, (b[0] - o[0]) / H, (b[1] - o[1]) / H, o[0], o[1]);
     ctx.drawImage(P.img, 0, 0); ctx.restore();
   }
-  const rings = placeLL();
-  path(rings);
+  const polys = placeLL(), rings = polys[0];
+  path(polys.flat(1));
   ctx.fillStyle = 'rgba(215,242,92,.32)'; ctx.fill('evenodd');
   ctx.strokeStyle = '#000'; ctx.lineWidth = 5; ctx.stroke();
   ctx.setLineDash([9, 6]); ctx.strokeStyle = '#d7f25c'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
@@ -1428,7 +1454,7 @@ function drawPlace(ctx, m, path) {
   let [cx, cy] = centroid(sr);
   if (!pointInPoly([cx, cy], rings.map(r => r.map(p => m.project(...p))))) [cx, cy] = interiorPoint(rings.map(r => r.map(p => m.project(...p))), cy);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  halo(ctx, `${P.ha}ha`, cx, cy, '700 14px sans-serif');
+  halo(ctx, polys.length > 1 ? `${P.ha}ha (${polys.length}개)` : `${P.ha}ha`, cx, cy, '700 14px sans-serif');
 }
 function placeCtx() {
   const P = S.place, deg = Math.round(-normRot(P.rot) * 180 / Math.PI);
@@ -1453,15 +1479,19 @@ function placeAction(a) {
   renderCtx(); map.redraw();
 }
 function commitPlace() {
-  const P = S.place, rings = placeLL();
+  const P = S.place, polys = placeLL();
   pushHist();
-  const f = { id: S.nextId++, rings, props: { IMBAN: P.props.IMBAN || '', SOBAN: P.props.SOBAN || '', BIGO: '사진 도면으로 만듦', COLOR: PALETTE[S.features.length % PALETTE.length] } };
-  S.features.push(f); S.sel = f.id; S.place = null; S.found = null;
-  if (P.img === PH.canvas && PH.lastRings) { PH.done.push({ rings: PH.lastRings, label: labelOf(f) }); PH.lastRings = null; }
+  const fs = polys.map(rings => ({ id: S.nextId++, rings, props: { IMBAN: P.props.IMBAN || '', SOBAN: P.props.SOBAN || '', BIGO: '사진 도면으로 만듦', COLOR: PALETTE[S.features.length % PALETTE.length] } }));
+  fs.forEach(x => { x.props.COLOR = PALETTE[S.features.length % PALETTE.length]; S.features.push(x); });
+  const f = fs[0];
+  S.sel = f.id; S.place = null; S.found = null;
+  if (P.img === PH.canvas && PH.lastPolys) { PH.done.push({ polys: PH.lastPolys, label: labelOf(f) }); PH.lastPolys = null; }
   changed(); renderCtx();
+  const tot = fs.reduce((a, x) => a + areaOf(x), 0);
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.zip', { type: 'application/zip' })] }));
-  openSheet(`<h2>소반을 만들었습니다</h2>
-    <div class="area"><b>${esc(labelOf(f))}</b> · 면적 <b>${fmtHa(areaOf(f))}</b> (${Math.round(areaOf(f) * 10000).toLocaleString()}㎡)</div>
+  openSheet(`<h2>소반을 만들었습니다${fs.length > 1 ? ` (${fs.length}개)` : ''}</h2>
+    <div class="area"><b>${esc(labelOf(f))}</b> · 면적 <b>${fmtHa(tot)}</b> (${Math.round(tot * 10000).toLocaleString()}㎡)</div>
+    ${fs.length > 1 ? `<p class="empty">모양마다 따로 소반을 만들었습니다: ${fs.map((x, n) => `${n + 1}번 ${fmtHa(areaOf(x))}`).join(', ')}<br>번호가 다르면 소반을 눌러 「속성」에서 고치세요.</p>` : ''}
     <p class="empty">꼭짓점이 어긋난 곳은 「꼭짓점 편집」으로 고칠 수 있습니다.</p>
     <div class="btns"><button class="btn pri" id="dMore">같은 사진으로 하나 더</button></div>
     <div class="btns" style="margin-top:8px"><button class="btn" id="dProp">속성 고치기</button><button class="btn pri" id="dExp">SHP 내보내기</button></div>
