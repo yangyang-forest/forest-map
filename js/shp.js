@@ -4,6 +4,7 @@ import { toTM, fromTM, signedArea, ensureOrientation, pointInRing, CRS } from '.
 export const FIELDS = [
   { name: 'IMBAN', type: 'C', len: 10 },
   { name: 'SOBAN', type: 'C', len: 10 },
+  { name: 'IMSOBAN', type: 'C', len: 20 }, // 임반-보조임반-소반-보조소반 (예: 40-0-11-0)
   { name: 'BIGO', type: 'C', len: 100 },
   { name: 'COLOR', type: 'C', len: 9 },
   { name: 'AREA_HA', type: 'N', len: 12, dec: 4 },
@@ -15,6 +16,7 @@ const FIELDS_DEFAULT = FIELDS;
 export const MARK_FIELDS = [
   { name: 'IMBAN', type: 'C', len: 10 },
   { name: 'SOBAN', type: 'C', len: 10 },
+  { name: 'IMSOBAN', type: 'C', len: 20 },
   { name: 'KIND', type: 'C', len: 12 },
   { name: 'TEXT', type: 'C', len: 100 },
   { name: 'COLOR', type: 'C', len: 9 },

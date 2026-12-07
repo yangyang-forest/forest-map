@@ -1,4 +1,4 @@
-// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / 고친 날짜: 2026. 12. 6. / ⓒ 2026 산림청 양양국유림관리소 류진
+// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / 고친 날짜: 2026. 12. 7. / ⓒ 2026 산림청 양양국유림관리소 류진
 // 산림 도면 앱: 화면·도구·저장
 import { MapView, BASEMAPS } from './map.js';
 import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
@@ -12,8 +12,8 @@ const PALETTE = ['#4caf50', '#ffb300', '#29b6f6', '#ef5350', '#ab47bc', '#ff7043
 const REF_COLORS = ['#ffeb3b', '#00e5ff', '#ff4081', '#b388ff'];
 // 참고 레이어 색 고르기 (레이어 관리에서 색 점을 누르면 차례로 바뀜)
 const REF_CHOICES = ['#ff1744', '#ffeb3b', '#00e5ff', '#ff4081', '#76ff03', '#b388ff', '#ff9100', '#ffffff'];
-// 임도는 빨간 선으로 (흰색은 경영계획구 경계와 헷갈림)
-const ROAD_COLOR = '#ff1744';
+// 임도는 파란 선으로 (흰색은 경영계획구 경계와 헷갈림)
+const ROAD_COLOR = '#2979ff'; // 임도: 파란 선 (2026. 12. 7. 빨강 → 파랑)
 const isRoad = name => /임도|林道|road/i.test(name || '');
 const MARK_COLORS = ['#ffeb3b', '#ffffff', '#00e5ff', '#ff5252', '#76ff03'];
 const MARK_NAMES = { line: '선', circle: '원', text: '글자' };
@@ -61,7 +61,7 @@ function load() {
 }
 function loadRefs() {
   try { S.refs = JSON.parse(localStorage.getItem(REF_KEY) || '[]'); } catch { S.refs = []; }
-  // 예전에 흰색으로 불러온 임도 레이어는 빨간색으로 바꿈 (직접 고른 색은 그대로)
+  // 예전에 흰색·빨간색으로 불러온 임도 레이어는 파란색으로 바꿈 (직접 고른 색은 그대로)
   let fixed = false;
   for (const L of S.refs) if (isRoad(L.name) && !L.userColor && L.color !== ROAD_COLOR) { L.color = ROAD_COLOR; fixed = true; }
   if (fixed) saveRefs();
@@ -109,7 +109,13 @@ function circleRing(c, r, n = 64) {
 }
 const areaOf = f => polyAreaHa(f.rings);
 const fmtHa = ha => ha.toFixed(4) + 'ha';
-const labelOf = f => `${f.props.IMBAN || '?'}임반 ${f.props.SOBAN || '?'}소반`;
+// 임소반 표기: 산림청 규정대로 임반-보조임반-소반-보조소반 (예: 40임반 11소반 → 40-0-11-0)
+// 저장은 그대로 IMBAN '194-1', SOBAN '6-1' 형식 (보조번호가 0이면 생략)
+const splitNo = x => { const p = String(x ?? '').trim().split('-').map(t => t.trim()).filter(Boolean); return [p[0] || '', p[1] || '0']; };
+const noIm = i => { const [a, b] = splitNo(i); return `${a || '?'}-${b}`; };
+const noFull = (i, s) => { if (!String(i ?? '').trim() && !String(s ?? '').trim()) return '번호 없음'; const [c, d] = splitNo(s); return `${noIm(i)}-${c || '?'}-${d}`; };
+const joinNo = (a, b) => { a = String(a ?? '').trim(); b = String(b ?? '').trim().replace(/^0+(?=\d)/, ''); return a && b && b !== '0' ? `${a}-${b}` : a; };
+const labelOf = f => noFull(f.props.IMBAN, f.props.SOBAN);
 
 // ---------- 지도 ----------
 const map = new MapView($('#map'), {
@@ -169,7 +175,7 @@ function draw(ctx, m) {
     const srs = f.rings.map(r => r.map(P));
     let [cx, cy] = centroid(sr);
     if (!pointInPoly([cx, cy], srs)) [cx, cy] = interiorPoint(srs, cy);
-    const t1 = `${f.props.IMBAN || '?'}-${f.props.SOBAN || '?'}`;
+    const t1 = noFull(f.props.IMBAN, f.props.SOBAN);
     halo(ctx, t1, cx, cy - (S.settings.showArea ? 8 : 0), '700 15px sans-serif');
     if (S.settings.showArea) halo(ctx, fmtHa(areaOf(f)), cx, cy + 10, '500 12px sans-serif');
   }
@@ -696,8 +702,11 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 function openProps(f, isNew) {
   let color = f.props.COLOR;
   openSheet(`<h2>${isNew ? '새 소반 속성' : '소반 속성'}</h2>
-    <div class="row"><div><label for="pIm">임반</label><input type="text" id="pIm" inputmode="numeric" value="${esc(f.props.IMBAN)}"></div>
-    <div><label for="pSo">소반</label><input type="text" id="pSo" value="${esc(f.props.SOBAN)}"></div></div>
+    <div class="row"><div><label for="pIm">임반</label><input type="text" id="pIm" inputmode="numeric" value="${esc(splitNo(f.props.IMBAN)[0])}"></div>
+    <div><label for="pIm2">보조임반</label><input type="text" id="pIm2" inputmode="numeric" value="${esc(splitNo(f.props.IMBAN)[1])}"></div>
+    <div><label for="pSo">소반</label><input type="text" id="pSo" inputmode="numeric" value="${esc(splitNo(f.props.SOBAN)[0])}"></div>
+    <div><label for="pSo2">보조소반</label><input type="text" id="pSo2" inputmode="numeric" value="${esc(splitNo(f.props.SOBAN)[1])}"></div></div>
+    <p class="empty" id="pNo">표기: ${esc(labelOf(f))}</p>
     <label for="pBi">비고</label><textarea id="pBi" placeholder="예: 2027년 어린나무가꾸기 대상지">${esc(f.props.BIGO)}</textarea>
     <label>색상</label><div class="sw" id="pSw">${PALETTE.map(c => `<button style="background:${c}" data-c="${c}" class="${c === color ? 'on' : ''}" aria-label="색상 ${c}"></button>`).join('')}
     <input type="color" id="pCc" value="${esc(color)}" aria-label="직접 고르기"></div>
@@ -707,9 +716,12 @@ function openProps(f, isNew) {
     const b = e.target.closest('button[data-c]'); if (!b) return;
     color = b.dataset.c; document.querySelectorAll('#pSw button').forEach(x => x.classList.toggle('on', x === b));
   });
+  ['#pIm', '#pIm2', '#pSo', '#pSo2'].forEach(id => $(id).addEventListener('input', () => {
+    $('#pNo').textContent = '표기: ' + noFull(joinNo($('#pIm').value, $('#pIm2').value), joinNo($('#pSo').value, $('#pSo2').value));
+  }));
   $('#pCc').addEventListener('input', e => { color = e.target.value; document.querySelectorAll('#pSw button').forEach(x => x.classList.remove('on')); });
   $('#pOk').addEventListener('click', () => {
-    const np = { IMBAN: $('#pIm').value.trim(), SOBAN: $('#pSo').value.trim(), BIGO: $('#pBi').value.trim(), COLOR: color };
+    const np = { IMBAN: joinNo($('#pIm').value, $('#pIm2').value), SOBAN: joinNo($('#pSo').value, $('#pSo2').value), BIGO: $('#pBi').value.trim(), COLOR: color };
     if (JSON.stringify(np) !== JSON.stringify(f.props)) { if (!isNew) pushHist(); Object.assign(f.props, np); }
     closeSheet(); changed(); renderCtx();
   });
@@ -779,7 +791,7 @@ function openInfo() {
     <p><b>앱 이름</b> 산림 도면</p>
     <p><b>만든이</b> 산림청 양양국유림관리소 류진</p>
     <p><b>만든 날짜</b> 2026. 12. 1.</p>
-    <p><b>고친 날짜</b> 2026. 12. 7. (사진으로 도면 만들기, SHP 좌표계 EPSG:5179)</p>
+    <p><b>고친 날짜</b> 2026. 12. 7. (임소반 4자리 표기·검색, 사진 도면 여러 개 만들기, 임도 파란 선)</p>
     <p>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>
     <p style="color:#56665b;font-size:13px">이 앱의 저작권은 만든이에게 있습니다. 만든이의 허락 없이 복사·배포·고쳐 쓰기를 할 수 없습니다.</p>
   </div><div class="btns"><button class="btn pri" id="iOk">확인</button></div>`);
@@ -788,9 +800,9 @@ function openInfo() {
 
 function openHelp() {
   openSheet(`<h2>사용 방법</h2><div class="help">
-    <p><b>사진으로 도면 만들기</b> — 메뉴 → 사진으로 도면 만들기. 도면 사진을 찍고, 임소반과 면적(ha)을 넣은 뒤 사진에서 구역 안쪽을 한 번 누르면 노란 모양이 잡힙니다. 확인을 누르면 그 모양을 면적에 맞게 키워 소반 위에 자동으로 맞춰 놓습니다. 끌어서 옮기고 막대로 돌린 뒤 확정하면 소반이 만들어지고 바로 SHP로 내보낼 수 있습니다. 선이 끊겨 잘 안 잡히면 「점 찍기」로 꼭짓점을 직접 찍으세요. 사진은 종이 바로 위에서 반듯하게 찍어야 모양이 정확합니다.</p>
-    <p><b>임소반 검색</b> — 화면 맨 위 검색칸에 번호를 넣고 찾기를 누르세요. 「41-6」은 41임반 6소반, 「41」만 넣으면 41임반 전체를 찾습니다. 「현북 194-1 2」처럼 경영계획구 이름을 앞에 붙이면 그 구역에서만 찾습니다. 같은 번호가 여러 곳이면 목록에서 고릅니다.</p>
-    <p><b>임도</b> — 이름에 「임도」가 들어간 SHP를 불러오면 빨간 선으로 보입니다. 레이어 관리에서 색 점을 누르면 다른 색으로 바꿀 수 있습니다.</p>
+    <p><b>사진으로 도면 만들기</b> — 메뉴 → 사진으로 도면 만들기. 도면 사진을 찍고, 임소반과 면적(ha)을 넣은 뒤 사진에서 구역 안쪽을 한 번 누르면 노란 모양이 잡힙니다. 확인을 누르면 그 모양을 면적에 맞게 키워 소반 위에 자동으로 맞춰 놓습니다. 끌어서 옮기고 막대로 돌린 뒤 확정하면 소반이 만들어지고 바로 SHP로 내보낼 수 있습니다. 선이 끊겨 잘 안 잡히면 「점 찍기」로 꼭짓점을 직접 찍으세요. 확정한 뒤 「같은 사진으로 하나 더」를 누르면 같은 사진에서 다른 소반을 이어서 만들 수 있습니다. 이미 만든 모양은 사진 위에 하늘색으로 보입니다. 사진은 종이 바로 위에서 반듯하게 찍어야 모양이 정확합니다.</p>
+    <p><b>임소반 표기·검색</b> — 산림청 규정대로 임반-보조임반-소반-보조소반으로 씁니다. 40임반 11소반은 「40-0-11-0」입니다. 검색칸에 「40-0-11-0」을 넣고 찾기를 누르세요. 「40-11」처럼 줄여 써도 찾고, 「40」만 넣으면 40임반 전체를 찾습니다. 「현북 194-1-2-0」처럼 경영계획구 이름을 앞에 붙이면 그 구역에서만 찾습니다.</p>
+    <p><b>임도</b> — 이름에 「임도」가 들어간 SHP를 불러오면 파란 선으로 보입니다. 레이어 관리에서 색 점을 누르면 다른 색으로 바꿀 수 있습니다.</p>
     <p><b>소반 그리기</b> — 자유곡선은 손가락이나 펜으로 경계를 한 번에 둘러 그립니다. 점 찍기는 꼭짓점을 차례로 누르고, 첫 점을 다시 누르면 완성됩니다. 다른 소반의 꼭짓점 가까이 누르면 그 점에 붙습니다.</p>
     <p><b>제외지</b> — 소반을 선택한 뒤 제외지 경계를 소반 안쪽에 그리면 구멍이 뚫리고 면적에서 빠집니다.</p>
     <p><b>선·원·글자</b> — 소반을 누르고 "선·원·글자"를 누르세요. 선은 그으면 되고, 원은 가운데를 누른 채 바깥으로 끌어 크기를 정하고, 글자는 넣을 자리를 누릅니다. 그린 것을 누르면 선택되어 삭제하거나 색을 바꿀 수 있습니다. SHP로 내보내면 선·원·글자가 레이어로 따로 저장됩니다.</p>
@@ -812,12 +824,12 @@ function fileBase() {
 async function exportShp(share) {
   if (!S.features.length) { toast('내보낼 소반이 없습니다.'); return; }
   const base = fileBase();
-  const out = writeShapefile(S.features.map(f => ({ rings: f.rings, props: { ...f.props, AREA_HA: +areaOf(f).toFixed(4) } })), 5179);
+  const out = writeShapefile(S.features.map(f => ({ rings: f.rings, props: { ...f.props, IMSOBAN: labelOf(f), AREA_HA: +areaOf(f).toFixed(4) } })), 5179);
   const KS = ['shp', 'shx', 'dbf', 'prj', 'cpg'];
   const entries = KS.map(k => ({ name: `${base}.${k}`, data: out[k] }));
   // 소반 안 그림은 종류별로 따로 저장 (QGIS에서 레이어 3개로 열림)
   const all = S.features.flatMap(f => (f.marks || []).map(k => ({ f, k })));
-  const row = ({ f, k }) => ({ IMBAN: f.props.IMBAN, SOBAN: f.props.SOBAN, KIND: MARK_NAMES[k.type], TEXT: k.text || '', COLOR: k.color,
+  const row = ({ f, k }) => ({ IMBAN: f.props.IMBAN, SOBAN: f.props.SOBAN, IMSOBAN: labelOf(f), KIND: MARK_NAMES[k.type], TEXT: k.text || '', COLOR: k.color,
     LEN_M: k.type === 'line' ? +lineLen(k.pts).toFixed(1) : '', RAD_M: k.type === 'circle' ? k.r : '' });
   const layers = [
     ['선', 3, all.filter(x => x.k.type === 'line'), x => [x.k.pts]],
@@ -1064,7 +1076,7 @@ function drawBase(ctx, m, path) {
     let [cx, cy] = centroid(sr);
     const srs = [sr];
     if (!pointInPoly([cx, cy], srs)) [cx, cy] = interiorPoint(srs, cy);
-    halo(ctx, `${f.props.i}-${f.props.s}`, cx, cy, '600 12px sans-serif');
+    halo(ctx, noFull(f.props.i, f.props.s), cx, cy, '600 12px sans-serif');
   }
 }
 function baseAt(ll) {
@@ -1087,7 +1099,7 @@ function baseUnder(ring) {
 }
 function baseInfo(f) {
   const p = f.props;
-  return `${p.wp} ${p.i}임반 ${p.s}소반` + (p.a ? ` · ${p.a}ha` : '') + (p.v ? ` · ha당 ${p.v}㎥` : '') + (p.j ? `\n${shortAddr(p.j)}` : '');
+  return `${p.wp} ${noFull(p.i, p.s)}` + (p.a ? ` · ${p.a}ha` : '') + (p.v ? ` · ha당 ${p.v}㎥` : '') + (p.j ? `\n${shortAddr(p.j)}` : '');
 }
 function shortAddr(j) {
   const a = j.split(',').map(x => x.trim()).filter(Boolean);
@@ -1096,17 +1108,26 @@ function shortAddr(j) {
 
 // ---------- 임소반 검색 ----------
 const normNo = x => String(x ?? '').trim().replace(/\s+/g, '').replace(/^0+(?=\d)/, '').replace(/-0+(?=\d)/g, '-');
-// 검색어를 (임반, 소반) 후보로 바꿈. 임반·소반 모두 「194-1」처럼 가지번호가 있을 수 있음
+// 보조번호 0은 없는 것과 같음: 「40-0」 = 「40」
+const canon = x => normNo(x).replace(/-0$/, '');
+// 검색어를 (임반, 소반) 후보로 바꿈. 산림청 표기 「40-0-11-0」(임반-보조임반-소반-보조소반)이 기본
+// 「40-11」, 「40 11」, 「현북 194-1-2-0」, 「현북 194-1 2」도 찾음
 function searchKeys(q) {
   let t = q.replace(/임\s*반/g, ' ').replace(/소\s*반/g, ' ').replace(/[\/,·]/g, ' ').replace(/[^\d\-\s]/g, ' ').trim();
   const tok = t.split(/\s+/).filter(Boolean).map(normNo).filter(x => /\d/.test(x));
   if (!tok.length) return [];
-  if (tok.length >= 2) return [[tok[0], tok[1]]];
-  const p = tok[0].split('-').filter(Boolean);
-  if (p.length === 1) return [[p[0], null]];
-  if (p.length === 2) return [[p[0], p[1]], [p.join('-'), null]];
-  if (p.length === 3) return [[p[0], p[1] + '-' + p[2]], [p[0] + '-' + p[1], p[2]]];
-  return [[p[0] + '-' + p[1], p.slice(2).join('-')]];
+  let k;
+  if (tok.length >= 4) k = [[tok[0] + '-' + tok[1], tok[2] + '-' + tok[3]]];
+  else if (tok.length === 3) k = [[tok[0] + '-' + tok[1], tok[2]], [tok[0], tok[1] + '-' + tok[2]]];
+  else if (tok.length === 2) k = [[tok[0], tok[1]]];
+  else {
+    const p = tok[0].split('-').filter(Boolean);
+    if (p.length === 1) k = [[p[0], null]];
+    else if (p.length === 2) k = [[p[0], p[1]], [p.join('-'), null]];
+    else if (p.length === 3) k = [[p[0] + '-' + p[1], p[2]], [p[0], p[1] + '-' + p[2]]];
+    else k = [[p[0] + '-' + p[1], p[2] + '-' + p.slice(3).join('-')]];
+  }
+  return k.map(([a, b]) => [canon(a), b == null ? null : canon(b)]);
 }
 function findGroups(q) {
   const keys = searchKeys(q);
@@ -1122,15 +1143,15 @@ function findGroups(q) {
     for (const L of S.base) {
       if (wpOnly && L.key !== wpOnly) continue;
       for (const f of L.features) {
-        if (normNo(f.props.i) !== ki || (ks && normNo(f.props.s) !== ks)) continue;
+        if (canon(f.props.i) !== ki || (ks && canon(f.props.s) !== ks)) continue;
         const gk = ks ? `b|${L.key}|${f.props.i}|${f.props.s}` : `b|${L.key}|${f.props.i}`;
-        add(gk, ks ? `${L.key} ${f.props.i}임반 ${f.props.s}소반` : `${L.key} ${f.props.i}임반 (전체)`, ks ? baseInfo(f).split('\n').slice(1).join(' ') : '', f, f.rings);
+        add(gk, ks ? `${L.key} ${noFull(f.props.i, f.props.s)}` : `${L.key} ${noIm(f.props.i)} (임반 전체)`, ks ? baseInfo(f).split('\n').slice(1).join(' ') : '', f, f.rings);
       }
     }
     if (!wpOnly) for (const f of S.features) {
-      if (normNo(f.props.IMBAN) !== ki || (ks && normNo(f.props.SOBAN) !== ks)) continue;
+      if (canon(f.props.IMBAN) !== ki || (ks && canon(f.props.SOBAN) !== ks)) continue;
       const gk = ks ? `d|${f.props.IMBAN}|${f.props.SOBAN}` : `d|${f.props.IMBAN}`;
-      add(gk, ks ? `내 도면 ${labelOf(f)}` : `내 도면 ${f.props.IMBAN}임반 (전체)`, '', f, f.rings);
+      add(gk, ks ? `내 도면 ${labelOf(f)}` : `내 도면 ${noIm(f.props.IMBAN)} (임반 전체)`, '', f, f.rings);
     }
     if (groups.size) break; // 앞 후보에서 찾으면 그것만 보여 줌
   }
@@ -1138,9 +1159,9 @@ function findGroups(q) {
 }
 function doSearch(q) {
   q = (q || '').trim();
-  if (!q) { toast('찾을 임소반 번호를 넣어 주세요.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
+  if (!q) { toast('찾을 임소반 번호를 넣어 주세요.\n예) 40-0-11-0, 현북 194-1-2-0'); return; }
   const list = findGroups(q);
-  if (!list) { toast('번호를 알아보지 못했습니다.\n예) 41-6, 41 6-1, 현북 194-1 2'); return; }
+  if (!list) { toast('번호를 알아보지 못했습니다.\n예) 40-0-11-0, 현북 194-1-2-0'); return; }
   if (!list.length) {
     S.found = null; map.redraw();
     toast(S.base.length ? `「${q}」에 맞는 임소반이 없습니다.` : `「${q}」를 찾지 못했습니다.\n레이어 → 경계 파일 넣기로 경영계획구 경계를 먼저 넣어 주세요.`);
@@ -1166,16 +1187,16 @@ $('#srch').addEventListener('submit', e => { e.preventDefault(); $('#sIn').blur(
 
 // ---------- 사진으로 도면 만들기 ----------
 // 도면 사진 → 구역 모양 뽑기 → 임소반 위에 면적만큼 키워 자동으로 맞춰 놓기 → 확정하면 소반 + SHP
-const PH = { canvas: null, rgba: null, no: '', ha: '', rings: null, mode: 'auto', pts: [], view: null, ptrs: new Map(), gest: null };
+const PH = { canvas: null, rgba: null, no: '', ha: '', rings: null, mode: 'auto', lastMode: 'auto', pts: [], done: [], view: null, ptrs: new Map(), gest: null };
 function openPhotoMake() {
   if (S.place) { toast('놓는 중인 사진 도면을 먼저 확정하거나 취소해 주세요.'); return; }
   openSheet(`<h2>사진으로 도면 만들기</h2>
     <p class="empty">도면 사진과 임소반·면적을 넣으면, 사진 속 모양 그대로 소반을 만들어 SHP로 내보냅니다.</p>
     <label>1. 도면 사진</label>
     <div class="row"><button class="btn" id="phCam">사진 찍기</button><button class="btn" id="phPick">앨범에서 고르기</button></div>
-    <div class="empty" id="phState">${PH.canvas ? '사진 준비됨 ✔' : '종이 바로 위에서 반듯하게 찍어 주세요.'}</div>
+    <div class="empty" id="phState">${PH.canvas ? '사진 준비됨 ✔' + (PH.done.length ? ` · 이 사진으로 만든 소반 ${PH.done.length}개` : '') : '종이 바로 위에서 반듯하게 찍어 주세요.'}</div>
     <label for="phNo">2. 임소반</label>
-    <input type="text" id="phNo" value="${esc(PH.no)}" placeholder="예) 41-6, 현북 194-1 2">
+    <input type="text" id="phNo" value="${esc(PH.no)}" placeholder="예) 40-0-11-0, 현북 194-1-2-0">
     <label for="phHa">3. 면적 (ha)</label>
     <input type="text" id="phHa" inputmode="decimal" value="${esc(PH.ha)}" placeholder="비우면 소반 면적 그대로">
     <div class="btns"><button class="btn" id="phX">닫기</button><button class="btn pri" id="phGo">다음</button></div>`);
@@ -1191,7 +1212,7 @@ async function photoFile(file) {
     toast('사진을 여는 중입니다…');
     PH.canvas = await loadPhoto(file);
     PH.rgba = PH.canvas.getContext('2d').getImageData(0, 0, PH.canvas.width, PH.canvas.height).data;
-    PH.rings = null; PH.pts = [];
+    PH.rings = null; PH.pts = []; PH.done = [];
     const st = $('#phState'); if (st) st.textContent = '사진 준비됨 ✔';
     toast('사진을 넣었습니다.');
   } catch (e) { toast('사진을 열지 못했습니다: ' + e.message); }
@@ -1207,7 +1228,7 @@ function photoNext() {
     closeSheet(); photoView({ label: '새 소반', ha, target: null, props: { IMBAN: '', SOBAN: '' } }); return;
   }
   const list = findGroups(PH.no);
-  if (!list) { toast('임소반 번호를 알아보지 못했습니다.\n예) 41-6, 현북 194-1 2'); return; }
+  if (!list) { toast('임소반 번호를 알아보지 못했습니다.\n예) 40-0-11-0, 현북 194-1-2-0'); return; }
   if (!list.length) {
     if (!ha) { toast(S.base.length ? `「${PH.no}」 임소반이 없습니다. 번호를 확인하거나 면적을 넣어 주세요.` : '경영계획구 경계가 없어 위치를 모릅니다.\n면적을 넣으면 지금 지도 가운데에 놓아 드립니다.'); return; }
     const m = searchKeys(PH.no)[0] || ['', ''];
@@ -1219,7 +1240,9 @@ function photoNext() {
                          : { IMBAN: f0.props.IMBAN, SOBAN: f0.props.SOBAN };
     let area = ha;
     if (!area) {
-      const a = isBase ? g.feats.reduce((s, x) => s + (parseFloat(x.props.a) || 0), 0) : 0;
+      // 한 소반이 여러 조각이면 조각마다 같은 소반 면적이 들어 있으므로 소반별로 한 번만 더함
+      const seen = new Map(); if (isBase) for (const x of g.feats) seen.set(`${x.props.i}|${x.props.s}`, parseFloat(x.props.a) || 0);
+      const a = [...seen.values()].reduce((s, v) => s + v, 0);
       area = a > 0 ? a : g.feats.reduce((s, x) => s + polyAreaHa(x.rings), 0);
     }
     closeSheet();
@@ -1235,7 +1258,7 @@ function photoNext() {
 // 사진 화면: 구역 안쪽을 누르면 자동으로 모양을 잡음 / 점 찍기로 직접 그림
 const phv = $('#phv'), phc = $('#phvC');
 function photoView(job) {
-  PH.job = job; PH.rings = null; PH.pts = []; PH.mode = 'auto';
+  PH.job = job; PH.rings = null; PH.pts = []; PH.mode = PH.lastMode || 'auto';
   phv.classList.add('show'); phvSize(); phvFit(); phvBar(); phvDraw();
 }
 function phvSize() {
@@ -1257,6 +1280,14 @@ function phvDraw() {
     c.beginPath();
     for (const r of rings) { r.forEach((p, i) => { const [x, y] = phvToScr(p); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.closePath(); }
   };
+  // 같은 사진으로 이미 만든 모양 (하늘색)
+  for (const d of PH.done) {
+    ringsPath(d.rings); c.fillStyle = 'rgba(0,229,255,.18)'; c.fill('evenodd');
+    c.setLineDash([7, 5]); c.strokeStyle = '#00e5ff'; c.lineWidth = 2; c.stroke(); c.setLineDash([]);
+    const sp = d.rings[0].map(phvToScr), cx = sp.reduce((a, p) => a + p[0], 0) / sp.length, cy = sp.reduce((a, p) => a + p[1], 0) / sp.length;
+    c.font = '700 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.lineWidth = 3; c.strokeStyle = '#000'; c.strokeText(d.label, cx, cy); c.fillStyle = '#00e5ff'; c.fillText(d.label, cx, cy);
+  }
   if (PH.mode === 'auto' && PH.rings) {
     ringsPath(PH.rings); c.fillStyle = 'rgba(215,242,92,.35)'; c.fill('evenodd');
     c.strokeStyle = '#000'; c.lineWidth = 5; c.stroke(); c.strokeStyle = '#d7f25c'; c.lineWidth = 2.5; c.stroke();
@@ -1288,6 +1319,7 @@ $('#phvBar').addEventListener('click', e => {
   if (b.dataset.pv === 'ok') {
     const rings = PH.mode === 'auto' ? PH.rings : [PH.pts.slice()];
     if (!rings) return;
+    PH.lastRings = rings; PH.lastMode = PH.mode;
     phv.classList.remove('show'); startPlace(rings);
   }
 });
@@ -1425,13 +1457,16 @@ function commitPlace() {
   pushHist();
   const f = { id: S.nextId++, rings, props: { IMBAN: P.props.IMBAN || '', SOBAN: P.props.SOBAN || '', BIGO: '사진 도면으로 만듦', COLOR: PALETTE[S.features.length % PALETTE.length] } };
   S.features.push(f); S.sel = f.id; S.place = null; S.found = null;
+  if (P.img === PH.canvas && PH.lastRings) { PH.done.push({ rings: PH.lastRings, label: labelOf(f) }); PH.lastRings = null; }
   changed(); renderCtx();
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.zip', { type: 'application/zip' })] }));
   openSheet(`<h2>소반을 만들었습니다</h2>
     <div class="area"><b>${esc(labelOf(f))}</b> · 면적 <b>${fmtHa(areaOf(f))}</b> (${Math.round(areaOf(f) * 10000).toLocaleString()}㎡)</div>
     <p class="empty">꼭짓점이 어긋난 곳은 「꼭짓점 편집」으로 고칠 수 있습니다.</p>
-    <div class="btns"><button class="btn" id="dProp">속성 고치기</button><button class="btn pri" id="dExp">SHP 내보내기</button></div>
+    <div class="btns"><button class="btn pri" id="dMore">같은 사진으로 하나 더</button></div>
+    <div class="btns" style="margin-top:8px"><button class="btn" id="dProp">속성 고치기</button><button class="btn pri" id="dExp">SHP 내보내기</button></div>
     ${canShare ? '<div class="btns" style="margin-top:8px"><button class="btn" id="dShare">SHP 보내기 (카카오톡 등)</button><button class="btn" id="dClose">닫기</button></div>' : '<div class="btns" style="margin-top:8px"><button class="btn" id="dClose">닫기</button></div>'}`);
+  $('#dMore').addEventListener('click', () => { closeSheet(); PH.no = ''; PH.ha = ''; openPhotoMake(); });
   $('#dProp').addEventListener('click', () => openProps(f));
   $('#dExp').addEventListener('click', () => { closeSheet(); exportShp(false); });
   if (canShare) $('#dShare').addEventListener('click', () => { closeSheet(); exportShp(true); });
