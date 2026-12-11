@@ -1,4 +1,4 @@
-// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / 고친 날짜: 2026. 12. 7. / ⓒ 2026 산림청 양양국유림관리소 류진
+// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / 고친 날짜: 2026. 12. 11. / ⓒ 2026 산림청 양양국유림관리소 류진
 // 산림 도면 앱: 화면·도구·저장
 import { MapView, BASEMAPS } from './map.js';
 import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
@@ -29,6 +29,10 @@ const S = {
   // 소반 안 그림(선·원·글자)
   mtype: 'line', mcolor: MARK_COLORS[0], msel: null, mstroke: null, mcircle: null,
 };
+
+// 기록한 좌표점 (휴대폰에 따로 저장)
+const COORD_KEY = 'forestmap.coords.v1';
+const COORDS = (() => { try { return JSON.parse(localStorage.getItem(COORD_KEY) || '[]'); } catch { return []; } })();
 
 // ---------- 저장 ----------
 let saveTimer = null;
@@ -120,7 +124,7 @@ const labelOf = f => noFull(f.props.IMBAN, f.props.SOBAN);
 // ---------- 지도 ----------
 const map = new MapView($('#map'), {
   onDraw: draw, onTap: tap, onPointer: pointer,
-  onViewChange: () => { updScale(); save(); },
+  onViewChange: () => { updScale(); save(); if (S.settings.coord && S.settings.coordMode === 'center') updCoord(); },
 });
 
 function draw(ctx, m) {
@@ -211,6 +215,13 @@ function draw(ctx, m) {
     const rpx = S.gps.acc / metersPerPx();
     ctx.beginPath(); ctx.arc(x, y, Math.max(rpx, 8), 0, 7); ctx.fillStyle = 'rgba(41,121,255,.18)'; ctx.fill();
     ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fillStyle = '#2979ff'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+  }
+  // 기록한 좌표점 (주황 마름모 + 번호)
+  for (const r of COORDS) {
+    const [x, y] = P([r.lon, r.lat]);
+    ctx.beginPath(); ctx.moveTo(x, y - 8); ctx.lineTo(x + 7, y); ctx.lineTo(x, y + 8); ctx.lineTo(x - 7, y); ctx.closePath();
+    ctx.fillStyle = '#ff9100'; ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.stroke();
+    halo(ctx, String(r.n), x + 14, y - 10, '700 13px sans-serif');
   }
 }
 
@@ -753,6 +764,7 @@ function openMenu() {
     ${mi('photo', 'photo', '사진으로 도면 만들기', '도면 사진 + 임소반 + 면적 → 같은 모양 소반 자동 생성')}
     ${mi('down', 'export', 'SHP 내보내기', 'EPSG:5179 · zip 파일로 휴대폰에 저장')}
     ${canShare ? mi('share', 'share', 'SHP 보내기', '카카오톡·메일 등으로 PC에 전달') : ''}
+    ${mi('gps', 'coords', '좌표(도분초) 기록 목록', `${COORDS.length}개 · CSV로 저장·보내기`)}
     ${mi('down', 'offline', '오프라인 지도 받기', '인터넷 없는 산에서도 위성사진·GPS 사용')}
     ${mi('up', 'import', 'SHP 불러오기', 'QGIS에서 만든 zip 또는 shp·dbf·prj 파일')}
     ${mi('layers', 'layers', '불러온 레이어 관리', `${S.refs.length}개`)}
@@ -763,7 +775,7 @@ function openMenu() {
     ${mi('help', 'help', '사용 방법')}
     ${mi('info', 'info', '앱 정보·저작권', '만든이 산림청 양양국유림관리소 류진')}
   </div>
-  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 7.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
+  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 11.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
   sheet.querySelector('.menu').addEventListener('click', e => {
     const b = e.target.closest('button[data-m]'); if (!b) return;
     const a = b.dataset.m;
@@ -773,7 +785,7 @@ function openMenu() {
       save(); map.redraw(); renderCtx(); return;
     }
     closeSheet();
-    ({ photo: openPhotoMake, export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
+    ({ photo: openPhotoMake, export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, coords: openCoordList, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
   });
 }
 $('#menuBtn').addEventListener('click', openMenu);
@@ -791,7 +803,7 @@ function openInfo() {
     <p><b>앱 이름</b> 산림 도면</p>
     <p><b>만든이</b> 산림청 양양국유림관리소 류진</p>
     <p><b>만든 날짜</b> 2026. 12. 1.</p>
-    <p><b>고친 날짜</b> 2026. 12. 7. (임소반 4자리 표기·검색, 한 사진에서 여러 모양 점 찍기, 임도 파란 선)</p>
+    <p><b>고친 날짜</b> 2026. 12. 11. (좌표 도분초·X·Y 표시와 기록, 인터넷 없이 GPS 위성으로 위치 잡기)</p>
     <p>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>
     <p style="color:#56665b;font-size:13px">이 앱의 저작권은 만든이에게 있습니다. 만든이의 허락 없이 복사·배포·고쳐 쓰기를 할 수 없습니다.</p>
   </div><div class="btns"><button class="btn pri" id="iOk">확인</button></div>`);
@@ -809,6 +821,8 @@ function openHelp() {
     <p><b>수정</b> — 선택·이동에서 소반을 누르고 꼭짓점 편집을 누르세요. 점을 끌어 옮기고, 점을 눌러 삭제합니다.</p>
     <p><b>지도 이동</b> — 그리는 중에는 두 손가락으로 움직이고 확대합니다. 메뉴의 펜 전용 그리기를 켜면 손가락 한 개로도 움직입니다.</p>
     <p><b>QGIS로 보내기</b> — 메뉴의 SHP 내보내기로 zip을 저장하거나 SHP 보내기로 PC에 전달합니다. QGIS에서 zip을 그대로 끌어다 놓으면 EPSG:5179로 열립니다.</p>
+    <p><b>좌표(도분초)</b> — 오른쪽 「XY」 버튼을 누르면 화면 아래에 위도·경도(도분초)와 X·Y(EPSG:5179, m)가 나옵니다. 「내 위치」는 GPS 위성으로 잡은 현재 위치, 「화면 가운데」는 지도 가운데 십자(+) 자리의 좌표입니다. 「복사」로 글자를 복사하고, 「기록」을 누르면 번호가 붙어 저장되며 지도에 주황 점으로 표시됩니다. 메뉴의 좌표 기록 목록에서 메모를 달고 CSV로 저장·보내기를 할 수 있습니다.</p>
+    <p><b>인터넷 없는 곳의 GPS</b> — 위치는 인터넷이 아닌 위성으로 잡으므로 와이파이·데이터가 안 터지는 산에서도 됩니다. 휴대폰 위치(GPS)를 켜 두고, 처음 잡을 때는 하늘이 트인 곳에서 1~3분 기다려 주세요. 오차(±m)가 10m 안쪽으로 줄어든 뒤 기록하는 것이 좋습니다.</p>
     <p><b>오프라인 지도</b> — 메뉴의 오프라인 지도 받기로 인터넷이 될 때 위성사진을 저장해 두세요. 산속에서 인터넷이 끊기면 저장된 사진이 나오고, GPS 버튼으로 현재 위치를 볼 수 있습니다. 화면 왼쪽 위에 "오프라인" 표시가 뜹니다.</p>
     <p><b>경영계획구 경계</b> — 레이어 버튼 → 경계 파일 넣기로 「경영계획구경계.json」을 한 번 넣어 두면 양양·현북·만월산 소반 경계가 표시됩니다. 선택·이동 상태에서 경계 안을 누르면 임반·소반·면적이 나오고, 소반을 그릴 때 경계 꼭짓점에 붙습니다. 레이어 버튼에서 끄고 켤 수 있습니다.</p>
     <p><b>QGIS에서 가져오기</b> — SHP 불러오기로 zip이나 shp·dbf·prj 파일을 함께 고릅니다. IMBAN·SOBAN 필드가 있으면 편집용 도면으로 넣을 수 있습니다.</p>
@@ -981,29 +995,190 @@ $('#fitBtn').addEventListener('click', () => {
 });
 
 // ---------- GPS ----------
+// 인터넷이 없어도 휴대폰 GPS(위성)만으로 위치를 잡음. 인터넷 없이 처음 잡을 때는 1~3분 걸릴 수 있어 시간 제한을 두지 않음
 function startGps() {
   if (!navigator.geolocation) { toast('이 기기에서는 위치를 쓸 수 없습니다.'); return; }
   if (S.gpsWatch !== null) return;
-  S.follow = true; $('#gpsBtn').classList.add('on');
+  S.follow = true; S.gpsStart = Date.now(); S.gpsErr = ''; $('#gpsBtn').classList.add('on');
   S.gpsWatch = navigator.geolocation.watchPosition(pos => {
-    const first = !S.gps;
-    S.gps = { lon: pos.coords.longitude, lat: pos.coords.latitude, acc: pos.coords.accuracy };
+    const first = !S.gps, c = pos.coords;
+    S.gps = { lon: c.longitude, lat: c.latitude, acc: c.accuracy, alt: c.altitude, t: pos.timestamp || Date.now() };
+    S.gpsErr = '';
     if (first || S.follow) { map.setView([S.gps.lon, S.gps.lat], first ? Math.max(map.zoom, 16) : undefined); S.follow = false; }
-    map.redraw();
+    map.redraw(); updCoord();
   }, err => {
-    toast(err.code === 1 ? '위치 권한을 허용해 주세요 (브라우저 설정).' : '위치를 찾지 못했습니다. 하늘이 트인 곳에서 다시 시도하세요.');
-    stopGps();
-  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+    if (err.code === 1) { toast('위치 권한을 허용해 주세요 (크롬 설정 → 사이트 설정 → 위치).'); stopGps(); return; }
+    // 잠깐 신호를 놓친 것은 계속 기다림
+    S.gpsErr = '위성 신호가 약합니다. 하늘이 트인 곳으로 옮겨 주세요.'; updCoord();
+  }, { enableHighAccuracy: true, maximumAge: 1000 });
+  updCoord();
 }
 function stopGps() {
   if (S.gpsWatch !== null) navigator.geolocation.clearWatch(S.gpsWatch);
-  S.gpsWatch = null; S.gps = null; $('#gpsBtn').classList.remove('on'); map.redraw();
+  S.gpsWatch = null; S.gps = null; $('#gpsBtn').classList.remove('on'); map.redraw(); updCoord();
 }
 $('#gpsBtn').addEventListener('click', () => {
   if (S.gpsWatch === null) startGps();
   else if (S.gps && map.project(S.gps.lon, S.gps.lat).some((v, i) => Math.abs(v - (i ? map.h : map.w) / 2) > 30)) map.setView([S.gps.lon, S.gps.lat]);
   else stopGps();
 });
+
+// ---------- 좌표 (도분초 · X·Y) ----------
+// GPS는 WGS84 위경도를 주며, 우리나라 측지계(GRS80, Korea 2000)와 차이는 수 cm 이내라 그대로 씀
+if (!S.settings.coordMode) S.settings.coordMode = 'gps';
+function dmsParts(v) {
+  const a = Math.abs(v);
+  let d = Math.floor(a), m = Math.floor((a - d) * 60), sec = Math.round(((a - d) * 60 - m) * 600) / 10;
+  if (sec >= 60) { sec = 0; m++; }
+  if (m >= 60) { m = 0; d++; }
+  return [d, m, sec];
+}
+// 화면용: N 38° 04′ 12.3″ / 복사·CSV용: 38°04'12.3"
+function dms(v, pos, neg, plain) {
+  const [d, m, sec] = dmsParts(v), h = v < 0 ? neg : pos, mm = String(m).padStart(2, '0'), ss = sec.toFixed(1).padStart(4, '0');
+  return plain ? `${h} ${d}°${mm}'${ss}"` : `${h} ${d}° ${mm}′ ${ss}″`;
+}
+function coordNow() {
+  if (S.settings.coordMode === 'gps') {
+    if (!S.gps) return null;
+    return { lon: S.gps.lon, lat: S.gps.lat, acc: S.gps.acc, alt: S.gps.alt, src: 'GPS' };
+  }
+  const [lon, lat] = map.getCenter();
+  return { lon, lat, acc: null, alt: null, src: '화면' };
+}
+const xyOf = (lon, lat) => toTM(lon, lat, 5179);
+const hms = t => { const d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(v => String(v).padStart(2, '0')).join(':'); };
+const ymdhm = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hms(t)}`; };
+function coordText(c) {
+  const [x, y] = xyOf(c.lon, c.lat);
+  return `위도 ${dms(c.lat, 'N', 'S', true)}  경도 ${dms(c.lon, 'E', 'W', true)}\nX ${x.toFixed(1)}  Y ${y.toFixed(1)} (EPSG:5179)` + (c.acc != null ? `  오차 ±${Math.round(c.acc)}m` : '');
+}
+let coordTimer = null;
+function updCoord() {
+  const box = $('#coord'), on = !!S.settings.coord;
+  box.classList.toggle('show', on); $('#xyBtn').classList.toggle('on', on);
+  $('#cross').classList.toggle('show', on && S.settings.coordMode === 'center');
+  clearInterval(coordTimer); coordTimer = null;
+  if (!on) return;
+  const gpsMode = S.settings.coordMode === 'gps', c = coordNow();
+  let body;
+  if (gpsMode && S.gpsWatch === null) {
+    body = `<div class="cw">GPS가 꺼져 있습니다.</div><div class="cb"><button class="chip pri" data-c="gpson">위치 켜기</button></div>`;
+  } else if (!c) {
+    const sec = Math.round((Date.now() - (S.gpsStart || Date.now())) / 1000);
+    body = `<div class="cw">위성 신호를 찾는 중… ${sec}초</div><div class="cs">${S.gpsErr || '인터넷 없이 처음 잡을 때는 하늘이 트인 곳에서 1~3분 걸릴 수 있습니다.'}</div>`;
+    coordTimer = setInterval(updCoord, 1000);
+  } else {
+    const [x, y] = xyOf(c.lon, c.lat);
+    const accCls = c.acc == null ? '' : c.acc <= 10 ? 'ok' : c.acc <= 30 ? 'mid' : 'bad';
+    const sub = gpsMode
+      ? `<span class="${accCls}">오차 ±${Math.round(c.acc)}m</span>${c.alt != null ? ` · 고도 ${Math.round(c.alt)}m` : ''} · ${hms(S.gps.t)}`
+      : '십자(+) 자리 좌표 · 지도를 움직여 맞추세요';
+    body = `<div class="cl"><span>위도</span>${dms(c.lat, 'N', 'S')}</div>
+      <div class="cl"><span>경도</span>${dms(c.lon, 'E', 'W')}</div>
+      <div class="cl xy"><span>X</span>${x.toFixed(1)} <span>Y</span>${y.toFixed(1)} <small>5179</small></div>
+      <div class="cs">${sub}</div>
+      <div class="cb"><button class="chip" data-c="copy">복사</button><button class="chip pri" data-c="rec">기록</button><button class="chip" data-c="list">목록 ${COORDS.length}</button></div>`;
+  }
+  box.innerHTML = `<div class="seg"><button data-c="gps" class="${gpsMode ? 'on' : ''}">내 위치</button><button data-c="center" class="${gpsMode ? '' : 'on'}">화면 가운데</button></div>${body}`;
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); }
+  catch {
+    const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch { /* 무시 */ } ta.remove();
+  }
+  toast('좌표를 복사했습니다.');
+}
+function saveCoords() { try { localStorage.setItem(COORD_KEY, JSON.stringify(COORDS)); } catch { toast('좌표를 휴대폰에 저장하지 못했습니다.'); } }
+function recordCoord() {
+  const c = coordNow(); if (!c) return;
+  const [x, y] = xyOf(c.lon, c.lat);
+  const n = COORDS.reduce((m, r) => Math.max(m, r.n), 0) + 1;
+  COORDS.push({ n, lon: c.lon, lat: c.lat, x, y, acc: c.acc, alt: c.alt, src: c.src, t: Date.now(), memo: '' });
+  saveCoords(); map.redraw(); updCoord();
+  toast(`${n}번 좌표를 기록했습니다.` + (c.acc != null && c.acc > 10 ? `\n오차가 ±${Math.round(c.acc)}m로 큽니다. 잠시 뒤 다시 기록해 보세요.` : ''));
+}
+$('#coord').addEventListener('click', e => {
+  const b = e.target.closest('button[data-c]'); if (!b) return;
+  const a = b.dataset.c;
+  if (a === 'gps' || a === 'center') {
+    S.settings.coordMode = a; save();
+    if (a === 'gps' && S.gpsWatch === null) startGps();
+    if (a === 'gps' && S.gps) map.setView([S.gps.lon, S.gps.lat]);
+    updCoord();
+  } else if (a === 'gpson') startGps();
+  else if (a === 'copy') { const c = coordNow(); if (c) copyText(coordText(c)); }
+  else if (a === 'rec') recordCoord();
+  else if (a === 'list') openCoordList();
+});
+$('#xyBtn').addEventListener('click', () => {
+  S.settings.coord = !S.settings.coord; save();
+  if (S.settings.coord && S.settings.coordMode === 'gps' && S.gpsWatch === null) startGps();
+  updCoord();
+});
+
+const csvCell = v => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+function coordsCsv() {
+  const head = ['번호', '위도(도분초)', '경도(도분초)', '위도(도)', '경도(도)', 'X_5179', 'Y_5179', '오차_m', '고도_m', '구분', '기록시각', '메모'];
+  const rows = COORDS.map(r => [r.n, dms(r.lat, 'N', 'S', true), dms(r.lon, 'E', 'W', true), r.lat.toFixed(7), r.lon.toFixed(7), r.x.toFixed(2), r.y.toFixed(2),
+    r.acc != null ? Math.round(r.acc) : '', r.alt != null ? Math.round(r.alt) : '', r.src, ymdhm(r.t), r.memo || '']);
+  // 엑셀에서 한글이 깨지지 않게 BOM을 붙임
+  return '\uFEFF' + [head, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n');
+}
+async function exportCoords(share) {
+  if (!COORDS.length) { toast('기록한 좌표가 없습니다.'); return; }
+  const base = fileBase() + '_좌표';
+  const blob = new Blob([coordsCsv()], { type: 'text/csv' });
+  if (share) {
+    try { await navigator.share({ files: [new File([blob], base + '.csv', { type: 'text/csv' })], title: base }); return; }
+    catch (e) { if (e.name === 'AbortError') return; toast('공유하지 못해 파일로 저장합니다.'); }
+  }
+  const d = new Date(), hm = String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `forestmap_coords_${base.slice(-11, -3)}_${hm}.csv`;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => a.remove(), 1000); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  toast(`${a.download} 저장 (다운로드 폴더)`);
+}
+function openCoordList() {
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.csv', { type: 'text/csv' })] }));
+  const rows = COORDS.slice().reverse().map(r => `<div class="crow" data-n="${r.n}">
+      <b>${r.n}</b><div class="cinfo">
+        <div>위도 ${dms(r.lat, 'N', 'S')}</div>
+        <div>경도 ${dms(r.lon, 'E', 'W')}</div>
+        <small>X ${r.x.toFixed(1)} · Y ${r.y.toFixed(1)}</small>
+        <small>${r.acc != null ? `GPS ±${Math.round(r.acc)}m` : '화면 가운데'} · ${ymdhm(r.t).slice(5, 16)}</small>
+        ${r.memo ? `<small class="memo">${esc(r.memo)}</small>` : ''}
+      </div>
+      <div class="cbtn"><button class="sm" data-k="go">보기</button><button class="sm" data-k="memo">메모</button><button class="sm" data-k="del">삭제</button></div>
+    </div>`).join('');
+  openSheet(`<h2>좌표 기록 목록 (${COORDS.length}개)</h2>
+    <div class="clist">${rows || '<p class="empty">기록한 좌표가 없습니다. 오른쪽 「XY」 버튼 → 「기록」을 누르세요.</p>'}</div>
+    <p class="area" style="font-size:12.5px">CSV는 엑셀로 열리고, QGIS에서는 「구분자로 분리된 텍스트」로 X_5179·Y_5179 칸과 EPSG:5179를 고르면 점으로 표시됩니다.</p>
+    <div class="btns"><button class="btn" id="cCsv">CSV 저장</button>${canShare ? '<button class="btn" id="cShare">CSV 보내기</button>' : ''}</div>
+    <div class="btns"><button class="btn del" id="cAll" ${COORDS.length ? '' : 'disabled'}>모두 지우기</button><button class="btn pri" id="cOk">닫기</button></div>`);
+  $('#cOk').addEventListener('click', closeSheet);
+  $('#cCsv').addEventListener('click', () => exportCoords(false));
+  $('#cShare')?.addEventListener('click', () => exportCoords(true));
+  $('#cAll').addEventListener('click', () => confirmBox(`기록한 좌표 ${COORDS.length}개를 모두 지울까요? 되돌릴 수 없습니다.`, '모두 지우기', () => {
+    COORDS.length = 0; saveCoords(); map.redraw(); updCoord();
+  }));
+  sheet.querySelector('.clist').addEventListener('click', e => {
+    const b = e.target.closest('button[data-k]'); if (!b) return;
+    const n = +b.closest('.crow').dataset.n, i = COORDS.findIndex(r => r.n === n), r = COORDS[i];
+    if (!r) return;
+    if (b.dataset.k === 'go') { closeSheet(); map.setView([r.lon, r.lat], Math.max(map.zoom, 17)); }
+    else if (b.dataset.k === 'del') { COORDS.splice(i, 1); saveCoords(); map.redraw(); updCoord(); openCoordList(); }
+    else if (b.dataset.k === 'memo') {
+      openSheet(`<h2>${r.n}번 좌표 메모</h2><label>메모 (예: 시점, 말뚝, 경계목)</label><input type="text" id="cMemo" maxlength="40" value="${esc(r.memo || '')}">
+        <div class="btns"><button class="btn" id="mCancel">취소</button><button class="btn pri" id="mOk">저장</button></div>`);
+      const inp = $('#cMemo'); inp.focus();
+      $('#mCancel').addEventListener('click', openCoordList);
+      $('#mOk').addEventListener('click', () => { r.memo = inp.value.trim(); saveCoords(); openCoordList(); });
+    }
+  });
+}
 
 // ---------- 알림 ----------
 let toastTimer;
@@ -1605,6 +1780,7 @@ const v = load(); loadRefs();
 map.basemap = BASEMAPS[S.settings.basemap] || BASEMAPS.sat;
 if (v) map.setView([v.lon, v.lat], v.zoom); else map.setView([128.55, 38.05], 11);
 map.autoSave = S.settings.autoSave !== false;
-updTitle(); updTools(); updScale(); renderCtx(); updNet();
+updTitle(); updTools(); updScale(); renderCtx(); updNet(); updCoord();
+if (S.settings.coord && S.settings.coordMode === 'gps') startGps();
 loadBase().then(() => { if (!v && S.base.length) fitTo(S.base.flatMap(L => L.features)); });
 window.__app = { S, map, setTool, openOffline, loadBase };
