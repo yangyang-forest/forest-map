@@ -125,7 +125,7 @@ const labelOf = f => noFull(f.props.IMBAN, f.props.SOBAN);
 // ---------- 지도 ----------
 const map = new MapView($('#map'), {
   onDraw: draw, onTap: tap, onPointer: pointer,
-  onViewChange: () => { updScale(); save(); if (S.settings.coord && S.settings.coordMode === 'center') updCoord(); },
+  onViewChange: () => { updNeedle(); updScale(); save(); if (S.settings.coord && S.settings.coordMode === 'center') updCoord(); },
 });
 
 function draw(ctx, m) {
@@ -215,6 +215,14 @@ function draw(ctx, m) {
     const [x, y] = P([S.gps.lon, S.gps.lat]);
     const rpx = S.gps.acc / metersPerPx();
     ctx.beginPath(); ctx.arc(x, y, Math.max(rpx, 8), 0, 7); ctx.fillStyle = 'rgba(41,121,255,.18)'; ctx.fill();
+    // 가는 방향 화살표 (방향을 알 때만)
+    const hd = NAV.on ? NAV.heading : (NAV.gpsHd != null && Date.now() - NAV.gpsHdT < 4000 ? NAV.gpsHd : null);
+    if (hd != null) {
+      ctx.save(); ctx.translate(x, y); ctx.rotate((hd - m.bearing) / R2D);
+      ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(10, -6); ctx.lineTo(-10, -6); ctx.closePath();
+      ctx.fillStyle = '#2979ff'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.restore();
+    }
     ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fillStyle = '#2979ff'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
   }
   // 기록한 좌표점 (주황 마름모 + 번호)
@@ -827,6 +835,7 @@ function openHelp() {
     <p><b>지도 이동</b> — 그리는 중에는 두 손가락으로 움직이고 확대합니다. 메뉴의 펜 전용 그리기를 켜면 손가락 한 개로도 움직입니다.</p>
     <p><b>QGIS로 보내기</b> — 메뉴의 SHP 내보내기로 zip을 저장하거나 SHP 보내기로 PC에 전달합니다. QGIS에서 zip을 그대로 끌어다 놓으면 EPSG:5179로 열립니다.</p>
     <p><b>좌표(도분초)</b> — 오른쪽 「XY」 버튼을 누르면 화면 아래에 위도·경도(도분초)와 X·Y(EPSG:5179, m)가 나옵니다. 「내 위치」는 GPS 위성으로 잡은 현재 위치, 「화면 가운데」는 지도 가운데 십자(+) 자리의 좌표입니다. 「복사」로 글자를 복사하고, 「기록」을 누르면 번호가 붙어 저장되며 지도에 주황 점으로 표시됩니다. 메뉴의 좌표 기록 목록에서 메모를 달고 CSV로 저장·보내기를 할 수 있습니다.</p>
+    <p><b>진행 방향 따라가기</b> — 지도 오른쪽 맨 위 나침반 단추를 누르면 내비게이션처럼 내가 가는 방향이 화면 위쪽이 되도록 지도가 함께 돌고, 내 위치를 따라 움직입니다. 걸을 때는 GPS 진행 방향을, 멈춰 서 있을 때는 휴대폰 나침반을 씁니다. 나침반 단추의 빨간 바늘은 늘 실제 북쪽을 가리킵니다. 손가락으로 지도를 옮기면 따라가기가 잠시 멈추고(단추에 점선 테두리), 단추를 다시 누르면 다시 따라갑니다. 따라가는 중에 한 번 더 누르면 북쪽이 위인 원래 지도로 돌아갑니다. 따라가는 동안에는 화면이 꺼지지 않습니다. 나침반이 틀어지면 휴대폰을 8자로 몇 번 돌려 맞춰 주세요.</p>
     <p><b>인터넷 없는 곳의 GPS</b> — 위치는 인터넷이 아닌 위성으로 잡으므로 와이파이·데이터가 안 터지는 산에서도 됩니다. 휴대폰 위치(GPS)를 켜 두고, 처음 잡을 때는 하늘이 트인 곳에서 1~3분 기다려 주세요. 오차(±m)가 10m 안쪽으로 줄어든 뒤 기록하는 것이 좋습니다.</p>
     <p><b>오프라인 지도</b> — 메뉴의 오프라인 지도 받기로 인터넷이 될 때 위성사진을 저장해 두세요. 산속에서 인터넷이 끊기면 저장된 사진이 나오고, GPS 버튼으로 현재 위치를 볼 수 있습니다. 화면 왼쪽 위에 "오프라인" 표시가 뜹니다.</p>
     <p><b>경영계획구 경계</b> — 레이어 버튼 → 경계 파일 넣기로 「경영계획구경계.json」을 한 번 넣어 두면 양양·현북·만월산 소반 경계가 표시됩니다. 선택·이동 상태에서 경계 안을 누르면 임반·소반·면적이 나오고, 소반을 그릴 때 경계 꼭짓점에 붙습니다. 레이어 버튼에서 끄고 켤 수 있습니다.</p>
@@ -1010,6 +1019,7 @@ function startGps() {
     S.gps = { lon: c.longitude, lat: c.latitude, acc: c.accuracy, alt: c.altitude, t: pos.timestamp || Date.now() };
     S.gpsErr = '';
     if (first || S.follow) { map.setView([S.gps.lon, S.gps.lat], first ? Math.max(map.zoom, 16) : undefined); S.follow = false; }
+    navGps(c);
     map.redraw(); updCoord();
   }, err => {
     if (err.code === 1) { toast('위치 권한을 허용해 주세요 (크롬 설정 → 사이트 설정 → 위치).'); stopGps(); return; }
@@ -1019,13 +1029,120 @@ function startGps() {
   updCoord();
 }
 function stopGps() {
+  if (NAV.on) navOff();
   if (S.gpsWatch !== null) navigator.geolocation.clearWatch(S.gpsWatch);
   S.gpsWatch = null; S.gps = null; $('#gpsBtn').classList.remove('on'); map.redraw(); updCoord();
 }
 $('#gpsBtn').addEventListener('click', () => {
+  if (NAV.on) { navResume(); return; } // 따라가는 중에는 내 위치로 다시 맞춤
   if (S.gpsWatch === null) startGps();
   else if (S.gps && map.project(S.gps.lon, S.gps.lat).some((v, i) => Math.abs(v - (i ? map.h : map.w) / 2) > 30)) map.setView([S.gps.lon, S.gps.lat]);
   else stopGps();
+});
+
+// ---------- 진행 방향 따라 돌기 (내비게이션처럼) ----------
+// 켜면 내가 가는 방향이 화면 위쪽이 되도록 지도가 같이 돌고, 내 위치를 따라 지도가 움직임
+// 방향은 ① 걸을 때(초속 1m 이상) GPS 진행 방향 ② 멈춰 있을 때 휴대폰 나침반 ③ 둘 다 없으면 지나온 길의 방향 순서로 씀
+const NAV = { on: false, hold: false, comp: null, compT: 0, cx: null, cy: null, gpsHd: null, gpsHdT: 0, trk: null, trkHd: null, heading: null, oriOn: false, lock: null, warned: false };
+const R2D = 180 / Math.PI;
+const bearingOf = (a, b) => {
+  const f1 = a[1] / R2D, f2 = b[1] / R2D, dl = (b[0] - a[0]) / R2D;
+  return (Math.atan2(Math.sin(dl) * Math.cos(f2), Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl)) * R2D + 360) % 360;
+};
+function navGps(c) {
+  const now = Date.now(), here = [c.longitude, c.latitude];
+  if (c.heading != null && !isNaN(c.heading) && c.speed != null && c.speed >= 1) { NAV.gpsHd = c.heading; NAV.gpsHdT = now; }
+  // 지나온 길로 방향 잡기 (오차보다 멀리 움직였을 때만)
+  if (!NAV.trk) NAV.trk = here;
+  else if (distM(NAV.trk, here) > Math.max(6, Math.min(c.accuracy || 10, 25))) { NAV.trkHd = bearingOf(NAV.trk, here); NAV.trk = here; }
+  if (!NAV.on) return;
+  navTurn();
+  if (!NAV.hold) map.setView(here);
+}
+function navHeading() {
+  const now = Date.now();
+  if (NAV.gpsHd != null && now - NAV.gpsHdT < 4000) return NAV.gpsHd;
+  if (NAV.comp != null && now - NAV.compT < 3000) return NAV.comp;
+  return NAV.trkHd;
+}
+function navTurn() {
+  const h = navHeading(); NAV.heading = h;
+  if (h == null) return;
+  const d = Math.abs(((h - map.bearingTo + 540) % 360) - 180);
+  if (d > 3) map.setBearing(h); // 3도 안쪽 흔들림은 무시
+}
+// 휴대폰 나침반 (안드로이드 크롬: deviceorientationabsolute, 아이폰: webkitCompassHeading)
+function onOri(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === 'number') h = e.webkitCompassHeading;
+  else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+  if (h == null || isNaN(h)) return;
+  h += (screen.orientation && screen.orientation.angle) || window.orientation || 0; // 가로 화면 보정
+  const r = h / R2D, a = 0.2; // 흔들림 줄이기
+  NAV.cx = NAV.cx == null ? Math.cos(r) : NAV.cx * (1 - a) + Math.cos(r) * a;
+  NAV.cy = NAV.cy == null ? Math.sin(r) : NAV.cy * (1 - a) + Math.sin(r) * a;
+  NAV.comp = (Math.atan2(NAV.cy, NAV.cx) * R2D + 360) % 360; NAV.compT = Date.now();
+  if (NAV.on) navTurn();
+}
+async function startCompass() {
+  if (NAV.oriOn || typeof window.DeviceOrientationEvent === 'undefined') return;
+  // 아이폰은 허락을 받아야 나침반이 켜짐. 허락 창이 안 떠도(안드로이드 등) 나침반 신호는 그대로 받아 봄
+  NAV.oriOn = true;
+  try { if (typeof DeviceOrientationEvent.requestPermission === 'function') await DeviceOrientationEvent.requestPermission(); } catch { /* 계속 진행 */ }
+  window.addEventListener('deviceorientationabsolute', onOri);
+  window.addEventListener('deviceorientation', onOri);
+}
+function stopCompass() {
+  window.removeEventListener('deviceorientationabsolute', onOri);
+  window.removeEventListener('deviceorientation', onOri);
+  NAV.oriOn = false; NAV.comp = null; NAV.cx = NAV.cy = null;
+}
+// 따라가는 동안 화면이 꺼지지 않게
+async function keepAwake(on) {
+  try {
+    if (on && !NAV.lock && navigator.wakeLock) NAV.lock = await navigator.wakeLock.request('screen');
+    if (!on && NAV.lock) { await NAV.lock.release(); NAV.lock = null; }
+  } catch { NAV.lock = null; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && NAV.on) { NAV.lock = null; keepAwake(true); } });
+function navOn() {
+  NAV.on = true; NAV.hold = false; NAV.warned = false;
+  if (S.gpsWatch === null) startGps();
+  startCompass(); keepAwake(true);
+  map.setOffY(Math.round(map.h * 0.2)); // 내 위치를 화면 아래쪽에 두어 앞쪽을 넓게 봄
+  if (S.gps) map.setView([S.gps.lon, S.gps.lat]);
+  navTurn(); updNavBtn();
+  toast('진행 방향 따라가기 켬\n가는 방향이 위쪽이 됩니다.');
+  setTimeout(() => { if (NAV.on && navHeading() == null) toast('방향을 찾는 중입니다.\n몇 걸음 걸으면 방향을 잡습니다.'); }, 4000);
+}
+function navOff() {
+  const ctr = map.getCenter();
+  NAV.on = false; NAV.hold = false;
+  stopCompass(); keepAwake(false);
+  map.setOffY(0); map.setView(ctr); map.setBearing(0);
+  updNavBtn();
+}
+function navResume() {
+  NAV.hold = false;
+  if (S.gps) map.setView([S.gps.lon, S.gps.lat]);
+  updNavBtn();
+}
+map.onUserPan = () => {
+  if (!NAV.on || NAV.hold) return;
+  NAV.hold = true; updNavBtn();
+  if (!NAV.warned) { NAV.warned = true; toast('따라가기를 잠시 멈췄습니다.\n나침반 단추를 누르면 다시 따라갑니다.'); }
+};
+function updNavBtn() {
+  const b = $('#navBtn');
+  b.classList.toggle('on', NAV.on && !NAV.hold); b.classList.toggle('hold', NAV.on && NAV.hold);
+  b.setAttribute('aria-label', NAV.on ? (NAV.hold ? '다시 따라가기' : '북쪽 위로 되돌리기') : '진행 방향 따라가기');
+}
+// 나침반 단추의 바늘은 늘 실제 북쪽을 가리킴
+function updNeedle() { $('#navNeedle').style.transform = `rotate(${-map.bearing}deg)`; }
+$('#navBtn').addEventListener('click', () => {
+  if (!NAV.on) navOn();
+  else if (NAV.hold) navResume();
+  else navOff();
 });
 
 // ---------- 좌표 (도분초 · X·Y) ----------
@@ -1230,8 +1347,10 @@ async function removeBase() {
 }
 $('#baseIn').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importBase(f); });
 function viewBox(m, pad = 0) {
-  const a = m.unproject(-pad, m.h + pad), b = m.unproject(m.w + pad, -pad);
-  return [a[0], a[1], b[0], b[1]];
+  // 지도를 돌려 두어도 맞도록 네 귀퉁이를 모두 봄
+  const cs = [m.unproject(-pad, -pad), m.unproject(m.w + pad, -pad), m.unproject(-pad, m.h + pad), m.unproject(m.w + pad, m.h + pad)];
+  const xs = cs.map(c => c[0]), ys = cs.map(c => c[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 function drawBase(ctx, m, path) {
   if (!S.base.length) return;
