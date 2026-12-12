@@ -31,6 +31,7 @@ svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke
 #fabs{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:8px}
 .fab{width:46px;height:46px;border-radius:14px;background:rgba(23,51,36,.92);display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .fab.on{background:var(--accent);color:var(--green)}
+.fab.hold{outline:2px dashed var(--accent);outline-offset:-4px}
 #scale{position:absolute;left:10px;bottom:8px;font-size:12px;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}
 #attr{position:absolute;right:6px;bottom:4px;font-size:10px;color:#fff;opacity:.75;text-shadow:0 0 2px #000;pointer-events:none}
 #ctx{background:var(--green2);padding:8px 10px;display:none;gap:8px;align-items:center;flex-wrap:wrap;z-index:3}
@@ -50,7 +51,7 @@ svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke
 #tools button:disabled{opacity:.3}
 #toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:rgba(10,20,14,.94);color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;max-width:88vw;text-align:center;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20}
 #toast.show{opacity:1}
-#toast{white-space:pre-line}
+#toast{white-space:pre-line;word-break:keep-all}
 .badge{position:absolute;left:10px;top:10px;padding:6px 10px;border-radius:10px;font-size:12.5px;font-weight:700;display:none;box-shadow:0 2px 6px rgba(0,0,0,.35)}
 .badge.show{display:block}
 #net{background:#ffd54f;color:#3b2a00}
@@ -182,6 +183,7 @@ svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke
   <div id="mapwrap">
     <canvas id="map"></canvas>
     <div id="fabs">
+      <button class="fab" id="navBtn" aria-label="진행 방향 따라가기"><svg class="i" viewBox="0 0 24 24" id="navNeedle" style="transition:none"><path d="M12 2.5l4 9.5h-8z" fill="#ff5252" stroke="#ff5252"/><path d="M12 21.5l-4-9.5h8z" fill="currentColor" stroke="currentColor" opacity=".55"/></svg></button>
       <button class="fab" id="gpsBtn" aria-label="현재 위치"><svg class="i"><use href="#i-gps"/></svg></button>
       <button class="fab" id="baseBtn" aria-label="배경지도 바꾸기"><svg class="i"><use href="#i-layers"/></svg></button>
       <button class="fab" id="xyBtn" aria-label="좌표 보기 (도분초·X·Y)"><b style="font-size:14px;letter-spacing:-.5px">XY</b></button>
