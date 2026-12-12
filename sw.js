@@ -1,6 +1,6 @@
 // 앱 파일을 저장해 두어 인터넷이 없는 현장에서도 앱이 열리게 함
 // (위성사진은 앱의 '오프라인 지도 받기'로 따로 저장: forestmap-tiles-v1, 경계 자료는 forestmap-data-v1)
-const V = 'forestmap-v12'; // 2026-12-12 완료 표준지 검사(위치 찍기·조사야장·한글·엑셀 내보내기)
+const V = 'forestmap-v13'; // 2026-12-12 진행 방향 따라가기(지도 돌리기·나침반) / v12 완료 표준지 검사
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'js/app.js', 'js/map.js', 'js/geo.js', 'js/shp.js', 'js/zip.js', 'js/offline.js', 'js/photo.js', 'js/plot.js', 'js/docs.js', 'js/hwpx_base.js', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
