@@ -1,10 +1,11 @@
-// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / 고친 날짜: 2026. 12. 11. / ⓒ 2026 산림청 양양국유림관리소 류진
+// 만든이: 산림청 양양국유림관리소 류진 / 만든 날짜: 2026. 12. 1. / 고친 날짜: 2026. 12. 12. / ⓒ 2026 산림청 양양국유림관리소 류진
 // 산림 도면 앱: 화면·도구·저장
 import { MapView, BASEMAPS } from './map.js';
 import { simplify, polyAreaHa, pointInRing, pointInPoly, ringSelfIntersects, centroid, toTM, fromTM, segDist2 } from './geo.js';
 import { writeShapefile, writeShapes, MARK_FIELDS, readShapefile } from './shp.js';
 import { makeZip, readZip } from './zip.js';
 import { loadPhoto, extractRegion, shapesToLocal, autoFit, place, normRot } from './photo.js';
+import { initPlots, openPlots, drawPlots, PLOTS } from './plot.js';
 import { tilesForBoxes, estimateMB, downloadTiles, savedCount, usageMB, clearTiles, askPersist } from './offline.js';
 
 const $ = s => document.querySelector(s);
@@ -223,6 +224,8 @@ function draw(ctx, m) {
     ctx.fillStyle = '#ff9100'; ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.stroke();
     halo(ctx, String(r.n), x + 14, y - 10, '700 13px sans-serif');
   }
+  // 완료 표준지 (깃발)
+  drawPlots(ctx, P);
 }
 
 // 소반 안 그림 그리기
@@ -761,6 +764,7 @@ const mi = (icon, a, t, sub, tog) => `<button data-m="${a}"><svg class="i"><use 
 function openMenu() {
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.zip', { type: 'application/zip' })] }));
   openSheet(`<h2>메뉴</h2><div class="menu">
+    ${mi('flag', 'plots', '완료 표준지 검사', `${PLOTS.length}개소 · 위치 찍고 조사야장 저장 · 한글·엑셀 내보내기`)}
     ${mi('photo', 'photo', '사진으로 도면 만들기', '도면 사진 + 임소반 + 면적 → 같은 모양 소반 자동 생성')}
     ${mi('down', 'export', 'SHP 내보내기', 'EPSG:5179 · zip 파일로 휴대폰에 저장')}
     ${canShare ? mi('share', 'share', 'SHP 보내기', '카카오톡·메일 등으로 PC에 전달') : ''}
@@ -775,7 +779,7 @@ function openMenu() {
     ${mi('help', 'help', '사용 방법')}
     ${mi('info', 'info', '앱 정보·저작권', '만든이 산림청 양양국유림관리소 류진')}
   </div>
-  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 11.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
+  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 12.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
   sheet.querySelector('.menu').addEventListener('click', e => {
     const b = e.target.closest('button[data-m]'); if (!b) return;
     const a = b.dataset.m;
@@ -785,7 +789,7 @@ function openMenu() {
       save(); map.redraw(); renderCtx(); return;
     }
     closeSheet();
-    ({ photo: openPhotoMake, export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, coords: openCoordList, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
+    ({ plots: openPlots, photo: openPhotoMake, export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, coords: openCoordList, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
   });
 }
 $('#menuBtn').addEventListener('click', openMenu);
@@ -803,7 +807,7 @@ function openInfo() {
     <p><b>앱 이름</b> 산림 도면</p>
     <p><b>만든이</b> 산림청 양양국유림관리소 류진</p>
     <p><b>만든 날짜</b> 2026. 12. 1.</p>
-    <p><b>고친 날짜</b> 2026. 12. 11. (좌표 도분초·X·Y 표시와 기록, 인터넷 없이 GPS 위성으로 위치 잡기)</p>
+    <p><b>고친 날짜</b> 2026. 12. 12. (완료 표준지 검사: 위치 찍기·사업별 조사야장·한글·엑셀 내보내기)</p>
     <p>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>
     <p style="color:#56665b;font-size:13px">이 앱의 저작권은 만든이에게 있습니다. 만든이의 허락 없이 복사·배포·고쳐 쓰기를 할 수 없습니다.</p>
   </div><div class="btns"><button class="btn pri" id="iOk">확인</button></div>`);
@@ -812,6 +816,7 @@ function openInfo() {
 
 function openHelp() {
   openSheet(`<h2>사용 방법</h2><div class="help">
+    <p><b>완료 표준지 검사</b> — 지도 오른쪽 깃발 단추(또는 메뉴 → 완료 표준지 검사)를 누르고 「＋ 표준지 추가」를 누르면 GPS 위성으로 현재 위치를 바로 찍어 위도·경도를 도분초로 저장합니다. 사업 종류(어린나무가꾸기·솎아베기·간벌·풀베기·덩굴제거)를 고르면 숲가꾸기 설계·감리 및 사업시행 지침의 별지 서식 항목이 나옵니다. 본수는 ＋·− 단추로 세고, 솎아베기는 직경을 넣고 표식(◎·○·×)을 누르면 한 줄씩 들어갑니다. 저장한 표준지는 지도에 깃발로 보이고, 목록의 「조사야장 내보내기」에서 한글(hwpx) 또는 엑셀(xlsx)을 골라 저장하거나 보낼 수 있습니다.</p>
     <p><b>사진으로 도면 만들기</b> — 메뉴 → 사진으로 도면 만들기. 도면 사진을 찍고, 임소반과 면적(ha)을 넣은 뒤 사진에서 구역 안쪽을 한 번 누르면 노란 모양이 잡힙니다. 확인을 누르면 그 모양을 면적에 맞게 키워 소반 위에 자동으로 맞춰 놓습니다. 끌어서 옮기고 막대로 돌린 뒤 확정하면 소반이 만들어지고 바로 SHP로 내보낼 수 있습니다. 선이 끊겨 잘 안 잡히면 「점 찍기」로 꼭짓점을 직접 찍으세요. 점 찍기에서는 첫 점을 다시 눌러 모양을 닫은 뒤, 같은 화면 옆에 다른 모양을 계속 찍을 수 있습니다. 다 그리고 「다음」을 누르면 그린 모양들이 사진 속 위치 그대로 함께 놓이고, 확정하면 모양마다 따로 소반이 만들어집니다. 확정한 뒤 「같은 사진으로 하나 더」를 누르면 같은 사진에서 다른 소반을 이어서 만들 수 있습니다. 이미 만든 모양은 사진 위에 하늘색으로 보입니다. 사진은 종이 바로 위에서 반듯하게 찍어야 모양이 정확합니다.</p>
     <p><b>임소반 표기·검색</b> — 산림청 규정대로 임반-보조임반-소반-보조소반으로 씁니다. 40임반 11소반은 「40-0-11-0」입니다. 검색칸에 「40-0-11-0」을 넣고 찾기를 누르세요. 「40-11」처럼 줄여 써도 찾고, 「40」만 넣으면 40임반 전체를 찾습니다. 「현북 194-1-2-0」처럼 경영계획구 이름을 앞에 붙이면 그 구역에서만 찾습니다.</p>
     <p><b>임도</b> — 이름에 「임도」가 들어간 SHP를 불러오면 파란 선으로 보입니다. 레이어 관리에서 색 점을 누르면 다른 색으로 바꿀 수 있습니다.</p>
@@ -1783,4 +1788,6 @@ map.autoSave = S.settings.autoSave !== false;
 updTitle(); updTools(); updScale(); renderCtx(); updNet(); updCoord();
 if (S.settings.coord && S.settings.coordMode === 'gps') startGps();
 loadBase().then(() => { if (!v && S.base.length) fitTo(S.base.flatMap(L => L.features)); });
-window.__app = { S, map, setTool, openOffline, loadBase };
+initPlots({ S, map, toast, startGps, xyOf, baseAt, shortAddr, noFull, redraw: () => map.redraw() });
+$('#plotBtn').addEventListener('click', openPlots);
+window.__app = { S, map, setTool, openOffline, loadBase, openPlots };
