@@ -16,6 +16,8 @@ export class MapView {
     this.cx = 0; this.cy = 0; this.zoom = 12; this.maxZoom = 21; this.minZoom = 3;
     this.basemap = BASEMAPS.sat; this.tiles = new Map(); this.dirty = true; this.autoSave = true;
     this.pointers = new Map(); this.gesture = null; this.w = 0; this.h = 0;
+    // 지도 돌리기(진행 방향 위쪽): bearing = 화면 위쪽이 가리키는 방위(도, 북=0·동=90), offY = 기준점을 아래로 내리는 정도(px)
+    this.bearing = 0; this.bearingTo = 0; this.offY = 0; this.onUserPan = null;
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
     canvas.addEventListener('pointerdown', e => this.down(e));
@@ -27,7 +29,11 @@ export class MapView {
       this.zoomAround(this.zoom - Math.sign(e.deltaY) * 0.5, e.offsetX, e.offsetY);
     }, { passive: false });
     canvas.addEventListener('contextmenu', e => e.preventDefault());
-    const loop = () => { if (this.dirty) { this.dirty = false; this.render(); } requestAnimationFrame(loop); };
+    const loop = () => {
+      if (this.stepBearing()) { this.dirty = true; this.onViewChange && this.onViewChange(true); }
+      if (this.dirty) { this.dirty = false; this.render(); }
+      requestAnimationFrame(loop);
+    };
     requestAnimationFrame(loop);
   }
 
@@ -41,28 +47,59 @@ export class MapView {
 
   redraw() { this.dirty = true; }
   get scale() { return 2 ** this.zoom; }
+  // 화면에서 지도 기준점(돌리는 중심) 위치
+  get ox() { return this.w / 2; }
+  get oy() { return this.h / 2 + this.offY; }
+  // 화면 방향(px) → 세계 좌표 방향 (지도 돌린 만큼 되돌림)
+  s2w(dx, dy) {
+    const b = this.bearing * Math.PI / 180, c = Math.cos(b), s = Math.sin(b), k = this.scale;
+    return [(dx * c - dy * s) / k, (dx * s + dy * c) / k];
+  }
+  // 지도 방향을 천천히 돌림 (가까운 쪽으로)
+  setBearing(deg, now) {
+    deg = ((deg % 360) + 360) % 360;
+    this.bearingTo = deg;
+    if (now) this.bearing = deg;
+    this.redraw();
+  }
+  setOffY(px) { if (px !== this.offY) { this.offY = px; this.redraw(); } }
+  stepBearing() {
+    let d = ((this.bearingTo - this.bearing + 540) % 360) - 180;
+    if (Math.abs(d) < 0.3) { if (d) { this.bearing = this.bearingTo; return true; } return false; }
+    this.bearing = (this.bearing + d * 0.22 + 360) % 360;
+    return true;
+  }
 
   setView([lon, lat], zoom) {
     [this.cx, this.cy] = lonLatToWorld(lon, lat);
     if (zoom !== undefined) this.zoom = Math.max(this.minZoom, Math.min(this.maxZoom, zoom));
     this.changed();
   }
-  getCenter() { return worldToLonLat(this.cx, this.cy); }
+  // 화면 한가운데(십자 자리)의 경위도
+  getCenter() { return this.unproject(this.w / 2, this.h / 2); }
 
   project(lon, lat) {
-    const [x, y] = lonLatToWorld(lon, lat), s = this.scale;
-    return [(x - this.cx) * s + this.w / 2, (y - this.cy) * s + this.h / 2];
+    const [x, y] = lonLatToWorld(lon, lat), k = this.scale;
+    const dx = (x - this.cx) * k, dy = (y - this.cy) * k;
+    if (!this.bearing) return [dx + this.ox, dy + this.oy];
+    const b = this.bearing * Math.PI / 180, c = Math.cos(b), s = Math.sin(b);
+    return [dx * c + dy * s + this.ox, -dx * s + dy * c + this.oy];
   }
   unproject(sx, sy) {
-    const s = this.scale;
-    return worldToLonLat(this.cx + (sx - this.w / 2) / s, this.cy + (sy - this.h / 2) / s);
+    const [dx, dy] = this.s2w(sx - this.ox, sy - this.oy);
+    return worldToLonLat(this.cx + dx, this.cy + dy);
   }
 
   fitBounds([minLon, minLat, maxLon, maxLat], pad = 40) {
     const [x1, y1] = lonLatToWorld(minLon, maxLat), [x2, y2] = lonLatToWorld(maxLon, minLat);
-    this.cx = (x1 + x2) / 2; this.cy = (y1 + y2) / 2;
-    const zx = Math.log2((this.w - pad * 2) / Math.max(1e-9, x2 - x1)), zy = Math.log2((this.h - pad * 2) / Math.max(1e-9, y2 - y1));
+    // 지도를 돌려 둔 경우에는 돌린 뒤의 가로·세로 크기로 맞춤
+    const b = this.bearing * Math.PI / 180, c = Math.abs(Math.cos(b)), sn = Math.abs(Math.sin(b));
+    const bw = Math.max(1e-9, x2 - x1), bh = Math.max(1e-9, y2 - y1);
+    const zx = Math.log2((this.w - pad * 2) / (bw * c + bh * sn)), zy = Math.log2((this.h - pad * 2) / (bw * sn + bh * c));
     this.zoom = Math.max(this.minZoom, Math.min(18, zx, zy));
+    // 화면 한가운데에 오도록 (기준점이 아래로 내려가 있어도)
+    const [dx, dy] = this.s2w(0, -this.offY);
+    this.cx = (x1 + x2) / 2 - dx; this.cy = (y1 + y2) / 2 - dy;
     this.changed();
   }
 
@@ -70,8 +107,8 @@ export class MapView {
     z = Math.max(this.minZoom, Math.min(this.maxZoom, z));
     const [lon, lat] = this.unproject(sx, sy);
     this.zoom = z;
-    const [wx, wy] = lonLatToWorld(lon, lat), s = this.scale;
-    this.cx = wx - (sx - this.w / 2) / s; this.cy = wy - (sy - this.h / 2) / s;
+    const [wx, wy] = lonLatToWorld(lon, lat), [dx, dy] = this.s2w(sx - this.ox, sy - this.oy);
+    this.cx = wx - dx; this.cy = wy - dy;
     this.changed();
   }
 
@@ -104,14 +141,15 @@ export class MapView {
     if (!g) return;
     if (g.kind === 'pinch' && this.pointers.size >= 2) {
       const [a, b] = [...this.pointers.values()], m = mid(a.p, b.p), d = dist(a.p, b.p);
-      const s = this.scale;
-      this.cx -= (m[0] - g.m[0]) / s; this.cy -= (m[1] - g.m[1]) / s; g.m = m;
+      const [dx, dy] = this.s2w(m[0] - g.m[0], m[1] - g.m[1]);
+      this.cx -= dx; this.cy -= dy; g.m = m;
       this.zoomAround(g.z + Math.log2(d / g.d), m[0], m[1]);
     } else if (g.kind === 'pan' && g.id === e.pointerId) {
       if (dist(p, pt.start) > 6) g.moved = true;
       if (g.moved) {
-        const s = this.scale;
-        this.cx -= (p[0] - g.last[0]) / s; this.cy -= (p[1] - g.last[1]) / s; g.last = p;
+        const [dx, dy] = this.s2w(p[0] - g.last[0], p[1] - g.last[1]);
+        this.cx -= dx; this.cy -= dy; g.last = p;
+        this.onUserPan && this.onUserPan();
         this.changed();
       }
     } else if (g.kind === 'tool' && g.id === e.pointerId) {
@@ -179,9 +217,15 @@ export class MapView {
   drawTiles(url, max, isOverlay) {
     const ctx = this.ctx, zi = Math.max(0, Math.min(max, Math.round(this.zoom)));
     const ts = 256 * 2 ** (this.zoom - zi), n = 2 ** zi;
-    const ox = this.w / 2 - this.cx * this.scale, oy = this.h / 2 - this.cy * this.scale;
-    const x0 = Math.floor(-ox / ts), x1 = Math.floor((this.w - ox) / ts);
-    const y0 = Math.max(0, Math.floor(-oy / ts)), y1 = Math.min(n - 1, Math.floor((this.h - oy) / ts));
+    // 지도를 돌려도 화면이 비지 않게, 기준점 둘레의 원(화면 대각선 반경)만큼 타일을 깔아 둠
+    const ox = this.ox - this.cx * this.scale, oy = this.oy - this.cy * this.scale;
+    let L = 0, T = 0, R = this.w, B = this.h;
+    if (this.bearing) {
+      const r = Math.hypot(Math.max(this.ox, this.w - this.ox), Math.max(this.oy, this.h - this.oy));
+      L = this.ox - r; R = this.ox + r; T = this.oy - r; B = this.oy + r;
+    }
+    const x0 = Math.floor((L - ox) / ts), x1 = Math.floor((R - ox) / ts);
+    const y0 = Math.max(0, Math.floor((T - oy) / ts)), y1 = Math.min(n - 1, Math.floor((B - oy) / ts));
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const dx = ox + x * ts, dy = oy + y * ts, t = this.tile(url, zi, x, y);
       if (t.ok) { ctx.drawImage(t.img, dx, dy, ts + 0.5, ts + 0.5); continue; }
@@ -202,8 +246,13 @@ export class MapView {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = '#1d2a22'; ctx.fillRect(0, 0, this.w, this.h);
+    ctx.save();
+    if (this.bearing) {
+      ctx.translate(this.ox, this.oy); ctx.rotate(-this.bearing * Math.PI / 180); ctx.translate(-this.ox, -this.oy);
+    }
     this.drawTiles(this.basemap.url, this.basemap.max, false);
     if (this.basemap.overlay) this.drawTiles(this.basemap.overlay, this.basemap.max, true);
+    ctx.restore();
     this.onDraw && this.onDraw(ctx, this);
   }
 }
