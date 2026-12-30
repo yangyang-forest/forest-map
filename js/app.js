@@ -7,6 +7,7 @@ import { makeZip, readZip } from './zip.js';
 import { loadPhoto, extractRegion, shapesToLocal, autoFit, place, normRot } from './photo.js';
 import { initPlots, openPlots, drawPlots, PLOTS } from './plot.js';
 import { initSurvey, openSurvey, openSurveyCam, drawSurvey, hitSurvey, SURVEY } from './survey.js';
+import { initTracks, openTracks, toggleTrack, stopTrack, trackGps, drawTracks, isTracking, seaLevel, smoothAlt, resetAlt, TRACKS } from './track.js';
 import { tilesForBoxes, estimateMB, downloadTiles, savedCount, usageMB, clearTiles, askPersist } from './offline.js';
 
 const $ = s => document.querySelector(s);
@@ -211,6 +212,8 @@ function draw(ctx, m) {
       ctx.fillStyle = on ? '#ff5252' : (ri ? '#ffcdd2' : '#d7f25c'); ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.stroke();
     }));
   }
+  // 궤적 (내가 움직인 자리)
+  drawTracks(ctx, P);
   // GPS
   if (S.gps) {
     const [x, y] = P([S.gps.lon, S.gps.lat]);
@@ -782,6 +785,7 @@ function openMenu() {
     ${mi('photo', 'photo', '사진으로 도면 만들기', '도면 사진 + 임소반 + 면적 → 같은 모양 소반 자동 생성')}
     ${mi('down', 'export', 'SHP 내보내기', 'EPSG:5179 · zip 파일로 휴대폰에 저장')}
     ${canShare ? mi('share', 'share', 'SHP 보내기', '카카오톡·메일 등으로 PC에 전달') : ''}
+    ${mi('track', 'tracks', '궤적 목록', `${TRACKS.length}개 · 움직인 자리 기록 · SHP로 저장·보내기`)}
     ${mi('gps', 'coords', '좌표(도분초) 기록 목록', `${COORDS.length}개 · CSV로 저장·보내기`)}
     ${mi('down', 'offline', '오프라인 지도 받기', '인터넷 없는 산에서도 위성사진·GPS 사용')}
     ${mi('up', 'import', 'SHP 불러오기', 'QGIS에서 만든 zip 또는 shp·dbf·prj 파일')}
@@ -793,7 +797,7 @@ function openMenu() {
     ${mi('help', 'help', '사용 방법')}
     ${mi('info', 'info', '앱 정보·저작권', '만든이 산림청 양양국유림관리소 류진')}
   </div>
-  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 21.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
+  <p class="empty" style="text-align:center;font-size:12px;line-height:1.6">만든이 산림청 양양국유림관리소 류진<br>만든 날짜 2026. 12. 1. · 고친 날짜 2026. 12. 30.<br>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>`);
   sheet.querySelector('.menu').addEventListener('click', e => {
     const b = e.target.closest('button[data-m]'); if (!b) return;
     const a = b.dataset.m;
@@ -803,7 +807,7 @@ function openMenu() {
       save(); map.redraw(); renderCtx(); return;
     }
     closeSheet();
-    ({ survey: () => openSurvey(), plots: openPlots, photo: openPhotoMake, export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, coords: openCoordList, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
+    ({ survey: () => openSurvey(), plots: openPlots, tracks: openTracks, photo: openPhotoMake, export: () => exportShp(false), share: () => exportShp(true), import: () => $('#fileIn').click(), layers: openLayers, coords: openCoordList, offline: openOffline, rename: renameBox, new: newDrawing, help: openHelp, info: openInfo })[a]();
   });
 }
 $('#menuBtn').addEventListener('click', openMenu);
@@ -821,7 +825,7 @@ function openInfo() {
     <p><b>앱 이름</b> 산림 도면</p>
     <p><b>만든이</b> 산림청 양양국유림관리소 류진</p>
     <p><b>만든 날짜</b> 2026. 12. 1.</p>
-    <p><b>고친 날짜</b> 2026. 12. 21. (현장 사진 예찰: 재선충병 의심목·수종·산불 등 사진을 찍으면 좌표·임소반과 함께 지도에 표시)</p>
+    <p><b>고친 날짜</b> 2026. 12. 30. (해발고도 고정 표시, 궤적표기: 움직인 자리를 선으로 그려 저장)</p>
     <p>ⓒ 2026 산림청 양양국유림관리소 류진. All rights reserved.</p>
     <p style="color:#56665b;font-size:13px">이 앱의 저작권은 만든이에게 있습니다. 만든이의 허락 없이 복사·배포·고쳐 쓰기를 할 수 없습니다.</p>
   </div><div class="btns"><button class="btn pri" id="iOk">확인</button></div>`);
@@ -830,6 +834,8 @@ function openInfo() {
 
 function openHelp() {
   openSheet(`<h2>사용 방법</h2><div class="help">
+    <p><b>해발고도</b> — 화면 왼쪽 위에 지금 있는 곳의 해발고도(m)가 늘 보입니다. 위치(GPS)를 허용해 두면 앱을 열 때 저절로 켜지고, 꺼져 있으면 눌러서 켭니다. 안드로이드 휴대폰의 위성 고도는 해발보다 25m쯤 높게 나오므로 우리나라 지오이드 값으로 고쳐서 보여 줍니다. 위성 고도라 산속에서는 10~30m쯤 틀릴 수 있습니다. 표고를 아는 곳(정상석·삼각점)에서 해발 칸을 누르고 그 높이를 넣으면 맞춰집니다. 측량용으로는 쓰지 마세요.</p>
+    <p><b>궤적표기</b> — 지도 오른쪽 구불구불한 선 단추를 누르면 기록이 시작되고, 내가 움직인 자리가 빨간 선으로 그려집니다. 다시 누르면 멈추고 휴대폰에 저장됩니다. 저장한 궤적은 주황 선으로 보이며, 메뉴 → 궤적 목록에서 보기·숨기기·이름 바꾸기·삭제와 SHP(EPSG:5179) 저장·보내기를 할 수 있습니다. 기록하는 동안에는 화면이 저절로 꺼지지 않습니다. 전원 단추로 화면을 끄거나 다른 앱을 열면 그동안은 기록되지 않으며, 그 사이는 선을 잇지 않고 띄워 둡니다.</p>
     <p><b>현장 사진 예찰</b> — 지도 오른쪽 사진기 단추를 누르면 바로 카메라가 열립니다. 사진을 찍으면 GPS 위성으로 잡은 그 자리의 좌표(도분초·X·Y)와 임소반·소재지가 자동으로 들어가고, 분류(재선충병 의심목·수종 사진·산불 예찰·기타 병해충·산림 훼손·기타 현장)를 고른 뒤 저장하면 위성사진 위에 분류별 색 핀으로 표시됩니다. 재선충병 의심목은 수종·증상·본수·흉고직경·조치 상태를 적을 수 있고, 방제를 마치지 않은 의심목이 있는 소반은 빨간 점선으로 칠해져 한눈에 보입니다. 필요한 분류는 「분류 목록 관리」에서 더 만들 수 있습니다. 앨범 사진도 넣을 수 있으며, 사진에 위치가 들어 있으면 그 자리에 표시됩니다. 지도에서 핀을 누르면 기록이 열리고, 목록의 ◎ 단추는 모든 기록을 지도에 한 번에 보여 줍니다. 「내보내기」를 누르면 사진·목록(CSV)·QGIS 점 SHP(EPSG:5179)를 zip 하나로 저장하거나 보낼 수 있습니다.</p>
     <p><b>완료 표준지 검사</b> — 지도 오른쪽 깃발 단추(또는 메뉴 → 완료 표준지 검사)를 누르고 「＋ 표준지 추가」를 누르면 GPS 위성으로 현재 위치를 바로 찍어 위도·경도를 도분초로 저장합니다. 사업 종류(어린나무가꾸기·솎아베기·간벌·풀베기·덩굴제거)를 고르면 숲가꾸기 설계·감리 및 사업시행 지침의 별지 서식 항목이 나옵니다. 본수는 ＋·− 단추로 세고, 솎아베기는 직경을 넣고 표식(◎·○·×)을 누르면 한 줄씩 들어갑니다. 저장한 표준지는 지도에 깃발로 보이고, 목록의 「조사야장 내보내기」에서 한글(hwpx) 또는 엑셀(xlsx)을 골라 저장하거나 보낼 수 있습니다.</p>
     <p><b>사진으로 도면 만들기</b> — 메뉴 → 사진으로 도면 만들기. 도면 사진을 찍고, 임소반과 면적(ha)을 넣은 뒤 사진에서 구역 안쪽을 한 번 누르면 노란 모양이 잡힙니다. 확인을 누르면 그 모양을 면적에 맞게 키워 소반 위에 자동으로 맞춰 놓습니다. 끌어서 옮기고 막대로 돌린 뒤 확정하면 소반이 만들어지고 바로 SHP로 내보낼 수 있습니다. 선이 끊겨 잘 안 잡히면 「점 찍기」로 꼭짓점을 직접 찍으세요. 점 찍기에서는 첫 점을 다시 눌러 모양을 닫은 뒤, 같은 화면 옆에 다른 모양을 계속 찍을 수 있습니다. 다 그리고 「다음」을 누르면 그린 모양들이 사진 속 위치 그대로 함께 놓이고, 확정하면 모양마다 따로 소반이 만들어집니다. 확정한 뒤 「같은 사진으로 하나 더」를 누르면 같은 사진에서 다른 소반을 이어서 만들 수 있습니다. 이미 만든 모양은 사진 위에 하늘색으로 보입니다. 사진은 종이 바로 위에서 반듯하게 찍어야 모양이 정확합니다.</p>
@@ -1017,34 +1023,69 @@ $('#fitBtn').addEventListener('click', () => {
 
 // ---------- GPS ----------
 // 인터넷이 없어도 휴대폰 GPS(위성)만으로 위치를 잡음. 인터넷 없이 처음 잡을 때는 1~3분 걸릴 수 있어 시간 제한을 두지 않음
-function startGps() {
+function startGps(quiet) {
   if (!navigator.geolocation) { toast('이 기기에서는 위치를 쓸 수 없습니다.'); return; }
   if (S.gpsWatch !== null) return;
-  S.follow = true; S.gpsStart = Date.now(); S.gpsErr = ''; $('#gpsBtn').classList.add('on');
+  S.follow = !quiet; S.quiet = !!quiet; S.gpsStart = Date.now(); S.gpsErr = ''; $('#gpsBtn').classList.add('on');
   S.gpsWatch = navigator.geolocation.watchPosition(pos => {
     const first = !S.gps, c = pos.coords;
-    S.gps = { lon: c.longitude, lat: c.latitude, acc: c.accuracy, alt: c.altitude, t: pos.timestamp || Date.now() };
+    const t = pos.timestamp || Date.now();
+    // alt는 해발고도(m): 위성 고도에서 지오이드고를 빼고 출렁임을 줄인 값
+    const h0 = smoothAlt(seaLevel(c.altitude, c.longitude, c.latitude), t);
+    S.gps = { lon: c.longitude, lat: c.latitude, acc: c.accuracy, alt: h0 == null ? null : h0 + (S.settings.altAdj || 0), h0, altAcc: c.altitudeAccuracy, t };
     S.gpsErr = '';
-    if (first || S.follow) { map.setView([S.gps.lon, S.gps.lat], first ? Math.max(map.zoom, 16) : undefined); S.follow = false; }
-    navGps(c);
-    map.redraw(); updCoord();
+    if ((first && !S.quiet) || S.follow) { map.setView([S.gps.lon, S.gps.lat], first ? Math.max(map.zoom, 16) : undefined); S.follow = false; }
+    navGps(c); trackGps(S.gps);
+    map.redraw(); updCoord(); updAlt();
   }, err => {
-    if (err.code === 1) { toast('위치 권한을 허용해 주세요 (크롬 설정 → 사이트 설정 → 위치).'); stopGps(); return; }
+    if (err.code === 1) { toast('위치 권한을 허용해 주세요 (크롬 설정 → 사이트 설정 → 위치).'); if (isTracking()) stopTrack(true); stopGps(); return; }
     // 잠깐 신호를 놓친 것은 계속 기다림
     S.gpsErr = '위성 신호가 약합니다. 하늘이 트인 곳으로 옮겨 주세요.'; updCoord();
   }, { enableHighAccuracy: true, maximumAge: 1000 });
-  updCoord();
+  updCoord(); updAlt();
 }
 function stopGps() {
   if (NAV.on) navOff();
   if (S.gpsWatch !== null) navigator.geolocation.clearWatch(S.gpsWatch);
-  S.gpsWatch = null; S.gps = null; $('#gpsBtn').classList.remove('on'); map.redraw(); updCoord();
+  S.gpsWatch = null; S.gps = null; $('#gpsBtn').classList.remove('on'); resetAlt(); map.redraw(); updCoord(); updAlt();
 }
 $('#gpsBtn').addEventListener('click', () => {
   if (NAV.on) { navResume(); return; } // 따라가는 중에는 내 위치로 다시 맞춤
   if (S.gpsWatch === null) startGps();
+  else if (S.quiet) { S.quiet = false; if (S.gps) map.setView([S.gps.lon, S.gps.lat], Math.max(map.zoom, 16)); else { S.follow = true; toast('위치를 찾는 중입니다.'); } }
   else if (S.gps && map.project(S.gps.lon, S.gps.lat).some((v, i) => Math.abs(v - (i ? map.h : map.w) / 2) > 30)) map.setView([S.gps.lon, S.gps.lat]);
+  else if (isTracking()) toast('궤적을 기록하는 중에는 GPS를 끌 수 없습니다.');
   else stopGps();
+});
+
+// ---------- 해발고도 (화면 왼쪽 위에 늘 표시) ----------
+function updAlt() {
+  const b = $('#altBox'), g = S.gps, old = g && Date.now() - g.t > 30000;
+  b.classList.toggle('old', !g || old || g.alt == null);
+  b.innerHTML = '해발 ' + (S.gpsWatch === null ? '<small>눌러서 켜기</small>' : !g ? '<small>위치 찾는 중</small>' : g.alt == null ? '<small>고도 신호 대기</small>' : `<b>${Math.round(g.alt).toLocaleString()}</b>m`);
+}
+setInterval(updAlt, 5000);
+$('#altBox').addEventListener('click', () => {
+  if (S.gpsWatch === null) { startGps(); return; }
+  const g = S.gps, adj = S.settings.altAdj || 0;
+  openSheet(`<h2>해발고도</h2>
+    <div class="area">지금 <b>${g && g.alt != null ? Math.round(g.alt).toLocaleString() + 'm' : '신호 대기'}</b>${g && g.altAcc ? ` · 높이 오차 약 ±${Math.round(g.altAcc)}m` : ''}</div>
+    <p class="empty">위성으로 잡은 높이를 해발로 고친 값입니다. 산속에서는 10~30m쯤 틀릴 수 있어 참고용으로만 쓰세요.</p>
+    <label for="aIn">표고를 아는 곳(정상석·삼각점)에 서 있으면 그 높이(m)를 넣어 맞추기</label>
+    <input type="text" id="aIn" inputmode="decimal" placeholder="예: 412">
+    <p class="empty">맞춘 값: ${adj ? (adj > 0 ? '+' : '') + adj.toFixed(1) + 'm' : '없음'}</p>
+    <div class="btns">${adj ? '<button class="btn" id="aZero">맞춘 값 지우기</button>' : ''}<button class="btn" id="aNo">닫기</button><button class="btn pri" id="aOk">맞추기</button></div>`);
+  const set = v => { S.settings.altAdj = v; if (S.gps && S.gps.h0 != null) S.gps.alt = S.gps.h0 + v; save(); closeSheet(); updAlt(); updCoord(); };
+  $('#aNo').addEventListener('click', closeSheet);
+  $('#aZero')?.addEventListener('click', () => { set(0); toast('맞춘 값을 지웠습니다.'); });
+  $('#aOk').addEventListener('click', () => {
+    const v = parseFloat($('#aIn').value.replace(/,/g, ''));
+    if (isNaN(v) || v < -50 || v > 3000) { toast('높이를 숫자로 넣어 주세요.'); return; }
+    if (!S.gps || S.gps.h0 == null) { toast('고도 신호가 잡힌 뒤에 맞춰 주세요.'); return; }
+    const d = v - S.gps.h0;
+    if (Math.abs(d) > 100) { toast(`지금 값과 ${Math.round(Math.abs(d))}m나 차이 납니다. 높이를 다시 확인해 주세요.`); return; }
+    set(d); toast('해발고도를 맞췄습니다.');
+  });
 });
 
 // ---------- 진행 방향 따라 돌기 (내비게이션처럼) ----------
@@ -1105,17 +1146,18 @@ function stopCompass() {
   NAV.oriOn = false; NAV.comp = null; NAV.cx = NAV.cy = null;
 }
 // 따라가는 동안 화면이 꺼지지 않게
-async function keepAwake(on) {
+async function keepAwake() {
+  const on = NAV.on || isTracking(); // 따라가기나 궤적 기록 중 하나라도 켜져 있으면 유지
   try {
     if (on && !NAV.lock && navigator.wakeLock) NAV.lock = await navigator.wakeLock.request('screen');
     if (!on && NAV.lock) { await NAV.lock.release(); NAV.lock = null; }
   } catch { NAV.lock = null; }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && NAV.on) { NAV.lock = null; keepAwake(true); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (NAV.on || isTracking())) { NAV.lock = null; keepAwake(); } });
 function navOn() {
   NAV.on = true; NAV.hold = false; NAV.warned = false;
   if (S.gpsWatch === null) startGps();
-  startCompass(); keepAwake(true);
+  startCompass(); keepAwake();
   map.setOffY(Math.round(map.h * 0.2)); // 내 위치를 화면 아래쪽에 두어 앞쪽을 넓게 봄
   if (S.gps) map.setView([S.gps.lon, S.gps.lat]);
   navTurn(); updNavBtn();
@@ -1125,7 +1167,7 @@ function navOn() {
 function navOff() {
   const ctr = map.getCenter();
   NAV.on = false; NAV.hold = false;
-  stopCompass(); keepAwake(false);
+  stopCompass(); keepAwake();
   map.setOffY(0); map.setView(ctr); map.setBearing(0);
   updNavBtn();
 }
@@ -1201,7 +1243,7 @@ function updCoord() {
     const [x, y] = xyOf(c.lon, c.lat);
     const accCls = c.acc == null ? '' : c.acc <= 10 ? 'ok' : c.acc <= 30 ? 'mid' : 'bad';
     const sub = gpsMode
-      ? `<span class="${accCls}">오차 ±${Math.round(c.acc)}m</span>${c.alt != null ? ` · 고도 ${Math.round(c.alt)}m` : ''} · ${hms(S.gps.t)}`
+      ? `<span class="${accCls}">오차 ±${Math.round(c.acc)}m</span>${c.alt != null ? ` · 해발 ${Math.round(c.alt)}m` : ''} · ${hms(S.gps.t)}`
       : '십자(+) 자리 좌표 · 지도를 움직여 맞추세요';
     body = `<div class="cl"><span>위도</span>${dms(c.lat, 'N', 'S')}</div>
       <div class="cl"><span>경도</span>${dms(c.lon, 'E', 'W')}</div>
@@ -1249,7 +1291,7 @@ $('#xyBtn').addEventListener('click', () => {
 
 const csvCell = v => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 function coordsCsv() {
-  const head = ['번호', '위도(도분초)', '경도(도분초)', '위도(도)', '경도(도)', 'X_5179', 'Y_5179', '오차_m', '고도_m', '구분', '기록시각', '메모'];
+  const head = ['번호', '위도(도분초)', '경도(도분초)', '위도(도)', '경도(도)', 'X_5179', 'Y_5179', '오차_m', '해발_m', '구분', '기록시각', '메모'];
   const rows = COORDS.map(r => [r.n, dms(r.lat, 'N', 'S', true), dms(r.lon, 'E', 'W', true), r.lat.toFixed(7), r.lon.toFixed(7), r.x.toFixed(2), r.y.toFixed(2),
     r.acc != null ? Math.round(r.acc) : '', r.alt != null ? Math.round(r.alt) : '', r.src, ymdhm(r.t), r.memo || '']);
   // 엑셀에서 한글이 깨지지 않게 BOM을 붙임
@@ -1911,11 +1953,16 @@ const v = load(); loadRefs();
 map.basemap = BASEMAPS[S.settings.basemap] || BASEMAPS.sat;
 if (v) map.setView([v.lon, v.lat], v.zoom); else map.setView([128.55, 38.05], 11);
 map.autoSave = S.settings.autoSave !== false;
-updTitle(); updTools(); updScale(); renderCtx(); updNet(); updCoord();
+updTitle(); updTools(); updScale(); renderCtx(); updNet(); updCoord(); updAlt();
 if (S.settings.coord && S.settings.coordMode === 'gps') startGps();
 loadBase().then(() => { if (!v && S.base.length) fitTo(S.base.flatMap(L => L.features)); });
 initPlots({ S, map, toast, startGps, xyOf, baseAt, shortAddr, noFull, redraw: () => map.redraw() });
 initSurvey({ S, map, toast, startGps, xyOf, baseAt, shortAddr, noFull, redraw: () => map.redraw() });
+initTracks({ map, toast, startGps, keepAwake, distM, fmtM, halo, esc, openSheet, closeSheet, confirmBox, gps: () => S.gps, redraw: () => map.redraw() });
+$('#trkBtn').addEventListener('click', toggleTrack);
+$('#trkBar').addEventListener('click', openTracks);
+// 위치를 이미 허용한 휴대폰은 앱을 열면 GPS를 켜서 해발고도를 바로 보여 줌 (지도는 옮기지 않음)
+navigator.permissions?.query({ name: 'geolocation' }).then(p => { if (p.state === 'granted' && S.gpsWatch === null) startGps(true); }).catch(() => {});
 $('#svBtn').addEventListener('click', openSurveyCam);
 $('#plotBtn').addEventListener('click', openPlots);
 window.__app = { S, map, setTool, openOffline, loadBase, openPlots, openSurvey };
